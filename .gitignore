@@ -40,3 +40,6 @@ System.map
 !.gitignore
 !.github/
 !.github/workflows/*
+!assets/
+!assets/*
+!README.md

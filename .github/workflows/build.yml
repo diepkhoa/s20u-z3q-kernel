@@ -17,12 +17,14 @@ on:
       - dev
     paths-ignore:
       - 'scripts/**'
+      - 'assets/**'
       - 'README.md'
   pull_request:
     branches:
       - main
     paths-ignore:
       - 'scripts/**'
+      - 'assets/**'
       - 'README.md'
 
 permissions:
