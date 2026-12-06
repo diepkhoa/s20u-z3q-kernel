@@ -43,6 +43,9 @@ ADB_TCP_PORT=5555
 
 # Chuyen tiep cong UDP tu Android host vao container NAT (vd NetBird P2P: "172.28.162.7:60015")
 CONTAINER_UDP_FORWARD=""
+
+# Giam swappiness (Samsung mac dinh 130) de uu tien giu model AI trong RAM vat ly truoc khi dung ZRAM
+VM_SWAPPINESS=10
 CONF_EOF
 fi
 
@@ -127,6 +130,7 @@ DROIDSPACES_CONTAINER="AI-local-node"
 DISABLE_WIFI=0
 ADB_TCP_PORT=5555
 CONTAINER_UDP_FORWARD=""
+VM_SWAPPINESS=10
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 
 # Doi he thong boot xong han (tranh ghi settings qua som)
@@ -159,6 +163,9 @@ settings put global low_power_trigger_level 0 2>/dev/null || true
 settings put global stay_on_while_plugged_in 7 2>/dev/null || true
 if [ -w /sys/power/wake_lock ]; then
     echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
+fi
+if [ -n "${VM_SWAPPINESS:-}" ] && [ -w /proc/sys/vm/swappiness ]; then
+    echo "$VM_SWAPPINESS" > /proc/sys/vm/swappiness 2>/dev/null || true
 fi
 
 # 3. Bat IP Forwarding, Bridge Netfilter & UDP Forward (cho NetBird P2P trong container NAT)
@@ -232,6 +239,9 @@ stop_android_ui_safe() {
             stop "$s" >/dev/null 2>&1 || true
         done
     fi
+    sleep 2
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 }
 
 start_android_ui_safe() {
@@ -305,6 +315,7 @@ settings put global low_power 0 2>/dev/null || true
 settings put global low_power_trigger_level 0 2>/dev/null || true
 settings put global stay_on_while_plugged_in 7 2>/dev/null || true
 [ -w /sys/power/wake_lock ] && echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
+[ -n "${VM_SWAPPINESS:-10}" ] && [ -w /proc/sys/vm/swappiness ] && echo "${VM_SWAPPINESS:-10}" > /proc/sys/vm/swappiness 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv4/ip_forward
 echo 1 > /proc/sys/net/ipv4/conf/all/forwarding
 if [ -d /proc/sys/net/bridge ]; then
@@ -325,11 +336,4 @@ echo " - Cau hinh: $CONF_FILE"
 echo " - Boot script: $BOOT_SCRIPT"
 echo " - Kiem tra pin: $CHARGE_SCRIPT status"
 echo " - Log boot: /data/adb/s20u_boot.log"
-if [ -n "${ADB_TCP_PORT:-}" ] && [ "$ADB_TCP_PORT" -gt 0 ] 2>/dev/null; then
-    if [ "$(getprop service.adb.tcp.port)" != "$ADB_TCP_PORT" ]; then
-        setprop service.adb.tcp.port "$ADB_TCP_PORT"
-        setprop ctl.restart adbd
-    fi
-fi
-
 echo "=================================================="
