@@ -28,6 +28,9 @@ CHARGE_LIMIT=80
 #   1 = Tat Android UI (Headless 24/7 giai phong ~3+ GB RAM cho AI/Docker)
 HEADLESS_STOP=0
 
+# Neu HEADLESS_STOP=1 va khong dung camera/loa/media Android, dat 1 de tat them HAL camera/audio/media
+HEADLESS_STOP_MEDIA=0
+
 # Tu dong bat container Droidspaces neu da cai CLI
 AUTO_START_DROIDSPACES=1
 DROIDSPACES_CONTAINER="AI-local-node"
@@ -37,6 +40,9 @@ DISABLE_WIFI=0
 
 # Bat ADB qua TCP/IP (khong day & cau noi Debian -> Android host), dat 0 de tat
 ADB_TCP_PORT=5555
+
+# Chuyen tiep cong UDP tu Android host vao container NAT (vd NetBird P2P: "172.28.162.7:60015")
+CONTAINER_UDP_FORWARD=""
 CONF_EOF
 fi
 
@@ -115,10 +121,12 @@ CONF_FILE="/data/adb/s20u_server.conf"
 POWER_MODE="battery_limit"
 CHARGE_LIMIT=80
 HEADLESS_STOP=0
+HEADLESS_STOP_MEDIA=0
 AUTO_START_DROIDSPACES=1
 DROIDSPACES_CONTAINER="AI-local-node"
 DISABLE_WIFI=0
 ADB_TCP_PORT=5555
+CONTAINER_UDP_FORWARD=""
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 
 # Doi he thong boot xong han (tranh ghi settings qua som)
@@ -146,14 +154,14 @@ fi
 # 2. Tat Doze Mode & giu CPU/Mang thuc khi cam nguon
 echo "[2/6] Vo hieu hoa Doze Mode & giu WakeLock..."
 dumpsys deviceidle disable >/dev/null 2>&1 || true
-settings put global low_power 0
-settings put global low_power_trigger_level 0
-settings put global stay_on_while_plugged_in 7
+settings put global low_power 0 2>/dev/null || true
+settings put global low_power_trigger_level 0 2>/dev/null || true
+settings put global stay_on_while_plugged_in 7 2>/dev/null || true
 if [ -w /sys/power/wake_lock ]; then
     echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
 fi
 
-# 3. Bat IP Forwarding & Bridge Netfilter cho Docker / Droidspaces
+# 3. Bat IP Forwarding, Bridge Netfilter & UDP Forward (cho NetBird P2P trong container NAT)
 echo "[3/6] Bat IP Forwarding & Bridge Netfilter..."
 echo 1 > /proc/sys/net/ipv4/ip_forward
 echo 1 > /proc/sys/net/ipv4/conf/all/forwarding
@@ -161,6 +169,15 @@ if [ -d /proc/sys/net/bridge ]; then
     echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || true
     echo 1 > /proc/sys/net/bridge/bridge-nf-call-ip6tables 2>/dev/null || true
 fi
+for fwd in ${CONTAINER_UDP_FORWARD:-}; do
+    f_ip="${fwd%:*}"
+    f_port="${fwd##*:}"
+    if [ -n "$f_ip" ] && [ -n "$f_port" ] && [ "$f_ip" != "$f_port" ]; then
+        iptables -t nat -C PREROUTING ! -i ds-br0 -p udp --dport "$f_port" -j DNAT --to-destination "${f_ip}:${f_port}" 2>/dev/null || \
+        iptables -t nat -I PREROUTING 1 ! -i ds-br0 -p udp --dport "$f_port" -j DNAT --to-destination "${f_ip}:${f_port}" 2>/dev/null || true
+        echo "  DNAT UDP :$f_port -> ${f_ip}:${f_port}"
+    fi
+done
 
 # 4. Tat phan cung thua de giam nhiet & bat ADB TCP neu duoc cau hinh
 echo "[4/6] Tat Bluetooth/NFC va cau hinh ADB TCP ($ADB_TCP_PORT)..."
@@ -205,9 +222,16 @@ fi
 
 # 6. Tuy chon tat Android UI an toan (chi dung zygote/surfaceflinger, GIU NGUYEN netd/adbd)
 stop_android_ui_safe() {
+    # Chuyen USB gadget ve adb thuan de tranh dwc3 bao loi -19 moi giay khi MtpService tat
+    setprop sys.usb.config adb 2>/dev/null || true
     stop surfaceflinger >/dev/null 2>&1 || true
     stop zygote_secondary >/dev/null 2>&1 || true
     stop zygote >/dev/null 2>&1 || true
+    if [ "${HEADLESS_STOP_MEDIA:-0}" = "1" ]; then
+        for s in sec-camera-provider-4-0 cameraserver audioserver media media.swcodec mediaextractor; do
+            stop "$s" >/dev/null 2>&1 || true
+        done
+    fi
 }
 
 start_android_ui_safe() {
@@ -277,9 +301,9 @@ if [ "${POWER_MODE:-battery_limit}" = "battery_limit" ]; then
     "$CHARGE_SCRIPT" "$CHARGE_LIMIT"
 fi
 dumpsys deviceidle disable >/dev/null 2>&1 || true
-settings put global low_power 0
-settings put global low_power_trigger_level 0
-settings put global stay_on_while_plugged_in 7
+settings put global low_power 0 2>/dev/null || true
+settings put global low_power_trigger_level 0 2>/dev/null || true
+settings put global stay_on_while_plugged_in 7 2>/dev/null || true
 [ -w /sys/power/wake_lock ] && echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv4/ip_forward
 echo 1 > /proc/sys/net/ipv4/conf/all/forwarding
