@@ -116,10 +116,10 @@ if [ ! -f "$IMAGE_DTB" ]; then
 fi
 cp "$IMAGE_DTB" "$OUTPUT_DIR/Image-dtb"
 
-echo "=== 8. Dong goi boot.img bang AIK_z3q ==="
+echo "=== 8. Dong goi boot.img bang AIK_z3q (giu nguyen ramdisk goc) ==="
 cp "$IMAGE_DTB" "$SRC_DIR/AIK_z3q/split_img/boot.img-kernel"
 cd "$SRC_DIR/AIK_z3q"
-./repackimg.sh
+./repackimg.sh --original
 if [ ! -f "$SRC_DIR/AIK_z3q/image-new.img" ]; then
     echo "ERROR: AIK_z3q repackimg.sh khong tao duoc image-new.img"
     exit 1

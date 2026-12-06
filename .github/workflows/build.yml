@@ -65,6 +65,7 @@ jobs:
           assert boot[:8] == b"ANDROID!", f"boot.img magic khong hop le: {boot[:8]!r}"
           ksize, _, rsize, _, ssize, _, _, pagesize, hdrver = struct.unpack_from("<9I", boot, 8)
           assert hdrver == 2, f"boot.img header_version={hdrver}, expected 2"
+          assert rsize == 724381, f"boot.img rsize={rsize}, expected 724381 (original ramdisk with dev/proc/sys)"
           assert b"AVBf" not in boot[-4096:], "boot.img khong duoc dinh AVBf footer cu"
           print(f"boot.img OK: size={len(boot)}, ksize={ksize}, rsize={rsize}, pagesize={pagesize}, hdrver={hdrver}")
 
