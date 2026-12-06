@@ -61,6 +61,7 @@ mkdir -p "$OUT_DIR" "$OUTPUT_DIR"
 rm -rf "$OUTPUT_DIR"/*
 
 echo "=== 5. Nap defconfig z3q chuan GoRhanHee (BUILD_MODE=$BUILD_MODE) ==="
+: > "$SRC_DIR/.scmversion"
 make -j"$(nproc)" -C "$SRC_DIR" O="$OUT_DIR" mrproper
 make -j"$(nproc)" -C "$SRC_DIR" O="$OUT_DIR" $KERNEL_MAKE_ENV \
     ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" REAL_CC="$CLANG" CLANG_TRIPLE="$CLANG_TRIPLE" \
