@@ -2,9 +2,19 @@ name: Build S20 Ultra Docker Kernel
 
 on:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Che do build kernel'
+        required: true
+        default: 'docker'
+        type: choice
+        options:
+          - docker
+          - baseline
   push:
     branches:
       - main
+      - dev
   pull_request:
     branches:
       - main
@@ -20,35 +30,80 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@v4
 
-      - name: Cài đặt công cụ nền tảng
+      - name: Cai dat cong cu nen tang
         run: |
-          sudo apt update
-          sudo apt install -y build-essential bc bison flex libssl-dev libelf-dev \
-            git curl wget unzip python3 python-is-python3 libncurses5-dev cpio tar lz4 libncurses-dev \
-            dos2unix patch libncurses5 libtinfo5 || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            git curl wget unzip python3 python-is-python3 libncurses5-dev \
+            cpio tar lz4 libncurses-dev dos2unix patch kmod rsync openssl \
+            libncurses5 libtinfo5 || true
 
           sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5 2>/dev/null || true
           sudo ln -sf /lib/x86_64-linux-gnu/libncurses.so.6 /lib/x86_64-linux-gnu/libncurses.so.5 2>/dev/null || true
 
-      # GỌI TRỰC TIẾP FILE SCRIPT ĐÃ TEST THÀNH CÔNG Ở LOCAL
-      - name: Thực thi kịch bản biên dịch chuẩn
+      - name: Thuc thi kich ban bien dich chuan
+        env:
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'docker' }}
         run: |
-          # Thiết lập workspace tương đương Podman
-          sudo mkdir -p /workspace
-          sudo mount --bind $GITHUB_WORKSPACE /workspace
+          dos2unix build_local.sh config/docker.config
           chmod +x ./build_local.sh
           ./build_local.sh
 
-      - name: Xuất bản lên GitHub Releases
+      - name: Kiem tra nhị phan boot.img va dtbo.img
+        run: |
+          python3 - <<'EOF'
+          import os, struct, tarfile
+
+          out = "output"
+          with open(os.path.join(out, "Image-dtb"), "rb") as f:
+              hdr = f.read(32)
+          assert hdr[:16] == b"UNCOMPRESSED_IMG", f"Image-dtb header khong hop le: {hdr[:16]!r}"
+
+          with open(os.path.join(out, "boot.img"), "rb") as f:
+              boot = f.read()
+          assert boot[:8] == b"ANDROID!", f"boot.img magic khong hop le: {boot[:8]!r}"
+          ksize, _, rsize, _, ssize, _, _, pagesize, hdrver = struct.unpack_from("<9I", boot, 8)
+          assert hdrver == 2, f"boot.img header_version={hdrver}, expected 2"
+          assert b"AVBf" not in boot[-4096:], "boot.img khong duoc dinh AVBf footer cu"
+          print(f"boot.img OK: size={len(boot)}, ksize={ksize}, rsize={rsize}, pagesize={pagesize}, hdrver={hdrver}")
+
+          with open(os.path.join(out, "dtbo.img"), "rb") as f:
+              dtbo_magic = struct.unpack(">I", f.read(4))[0]
+          assert dtbo_magic == 0xD7B7AB1E, f"dtbo.img magic khong hop le: {dtbo_magic:#x}"
+          print(f"dtbo.img OK: magic={dtbo_magic:#x}")
+
+          tar_files = [fn for fn in os.listdir(out) if fn.endswith(".tar") and not fn.startswith("boot_only_")]
+          assert tar_files, "Thieu file .tar dau ra"
+          with tarfile.open(os.path.join(out, tar_files[0]), "r") as tf:
+              names = tf.getnames()
+          assert "boot.img" in names and "dtbo.img" in names, f"Tar thieu boot.img/dtbo.img: {names}"
+          print(f"Tar OK ({tar_files[0]}): {names}")
+          EOF
+
+      - name: Luu tru Artifact kiem thu
+        uses: actions/upload-artifact@v4
+        with:
+          name: s20u-z3q-${{ github.event.inputs.build_mode || 'docker' }}-${{ github.run_number }}
+          path: output/*
+          retention-days: 14
+
+      - name: Xuat ban len GitHub Releases
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: "S20 Ultra Docker Kernel v1.0.${{ github.run_number }}"
           body: |
-            ### Bản phát hành Kernel S20 Ultra hoàn chỉnh
-            * Đồng bộ 100% giữa kịch bản kiểm thử cục bộ và hệ thống CI/CD.
-            * Tích hợp đầy đủ Docker Native, Cgroups, Namespaces, OverlayFS, USB-LAN RTL8153B.
-            * Nhúng sẵn KernelSU-Next và SuSFS.
+            ### Ban phat hanh Kernel S20 Ultra (G988N / z3q)
+            * Nen tang: GoRhanHee SM8250 Kernel + Toolchain LLVM 10.0 / GCC 4.9 + AIK_z3q.
+            * Dong goi: `boot.img` (`Image-dtb`) + `dtbo.img` chuan Odin AP.
+            * Tich hop: Docker Native (Namespaces, Cgroups v1/v2, OverlayFS, Bridge NAT, USB-LAN RTL8152/AX88179).
+            * Quyen Root: KernelSU-Next (commit effdc4fc) + SuSFS.
           files: |
-            output/*
+            output/boot_docker.tar
+            output/boot_only_docker.tar
+            output/Image-dtb
+            output/boot.img
+            output/dtbo.img
+            output/effective.config
