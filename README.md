@@ -1,8 +1,8 @@
 # Samsung Galaxy S20 Ultra (`SM-G988N` / `z3q`) — Headless AI Monitor & Docker Kernel
 
-Biến chiếc Samsung Galaxy S20 Ultra 5G (Snapdragon 865, 12 GB RAM, Android 13 / One UI 5.1 — ví dụ máy hỏng màn hình) thành một **node Linux/Docker chạy ngầm 24/7 siêu tiết kiệm điện**:
+Biến chiếc Samsung Galaxy S20 Ultra 5G (Snapdragon 865, 12 GB RAM, Android 13 / One UI 5.1 — kể cả máy đã tháo màn hình/camera) thành một **node Linux/Docker & Local AI chạy ngầm 24/7 siêu tiết kiệm điện**:
 
-- **System-1 Local AI & Always-On Monitor**: Chạy công cụ monitor nội bộ luôn bật và các tác nhân lọc log / phân loại sự kiện cục bộ (như JEV hoặc LLM nhỏ) ngay trên máy ở tầng **System 1**, chỉ đẩy các ca cần suy luận sâu sang mô hình AI đám mây (**System 2**) giúp **giảm mạnh lượng token tiêu thụ** mà vẫn giám sát hệ thống liên tục 24/7.
+- **Local AI Node (Ollama + `gemma4:e2b-it-qat`)**: Ghim 4 nhân lớn Cortex-A77 (`CPU 4–7`), Flash Attention, `OLLAMA_KV_CACHE_TYPE=f16`, `OLLAMA_CONTEXT_LENGTH=8192`, `LLAMA_ARG_CACHE_RAM=256`, `keep_alive=-1` để xử lý tác vụ AI cục bộ & giám sát homelab 24/7.
 - **Native Container (không VM)**: Chạy trực tiếp LXC (Debian 13 via [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)) + Docker (`overlay2`) + NetBird Mesh VPN trên cùng nhân Linux `4.19.113-diepkhoa`.
 
 <p align="center">
@@ -20,11 +20,15 @@ Biến chiếc Samsung Galaxy S20 Ultra 5G (Snapdragon 865, 12 GB RAM, Android 1
   - `OverlayFS` (`overlay2`), `Bridge` + `Bridge Netfilter`, `VETH`, `VXLAN`, `IPVS`, `xt_comment`, `REDIRECT`, `SYSVIPC`.
   - Driver USB-to-LAN (`RTL8152/RTL8153`, `AX88179`).
 
-### 2. Vận hành Headless 24/7 & Bảo vệ pin
-Tự động cấu hình qua [`scripts/setup_autostart.sh`](scripts/setup_autostart.sh) và [`scripts/s20u_charge_limit.sh`](scripts/s20u_charge_limit.sh):
-- **Giới hạn mức sạc (`CHARGE_LIMIT=80`)**: Giữ pin ở ngưỡng an toàn (mặc định 80%) khi cắm nguồn 24/7 bằng `batt_full_capacity` / `batt_slate_mode` và tắt sạc nhanh.
-- **Safe Headless UI (`HEADLESS_STOP=1`)**: Tắt tầng Android UI (`surfaceflinger`, `zygote`, `zygote_secondary`) để thu hồi RAM & giảm nhiệt nền cho Docker/AI, nhưng **giữ nguyên `netd` và `adbd`** để mạng & ADB hoạt động ổn định.
-- **Tự hồi phục mạng & điều khiển từ xa**: Tích hợp watchdog tự bật tạm `zygote` nếu mất kết nối mạng, hỗ trợ ADB qua TCP/IP (cổng `5555`) để dùng `scrcpy` không dây hoặc điều khiển Android host bằng CLI ngay từ bên trong container.
+### 2. Vận hành Headless 24/7, Bảo vệ pin & Tự hồi phục mạng
+Tự động cài đặt qua [`scripts/setup_autostart.sh`](scripts/setup_autostart.sh):
+- **Giới hạn sạc pin hysteresis `50% – 60%`** ([`scripts/s20u_charge_limit.sh`](scripts/s20u_charge_limit.sh)): Dùng `batt_full_capacity=60` (hardware bypass `Not charging`) kết hợp `batt_slate_mode` chỉ sạc lại khi pin giảm ≤ `50%`, đồng thời tắt sạc nhanh để giảm nhiệt khi cắm nguồn 24/7.
+- **Safe Headless UI & chống bão `crash_dump32`** (`HEADLESS_STOP=1`, `HEADLESS_STOP_MEDIA=1`): Tắt `surfaceflinger`, `zygote`, `zygote_secondary`, `powersnd`, `vendor.audio-hal`, `vendor.adsprpcd_audiopd` và các HAL camera/media; dọn `crash_dump32/64` & `drop_caches` để giữ RAM nền chỉ `~1.4 GB` trong khi vẫn giữ nguyên `netd` và `adbd`.
+- **Network Watchdog & Gia hạn DHCP không cần Android UI** ([`scripts/s20u_net_watchdog.sh`](scripts/s20u_net_watchdog.sh) + [`scripts/s20u_udhcpc_noop.sh`](scripts/s20u_udhcpc_noop.sh)):
+  - Gia hạn lease DHCP định kỳ mỗi 4 giờ bằng `busybox udhcpc` (hỗ trợ cả `wlan0` lẫn USB-to-LAN `eth0/enx*`).
+  - Tự khôi phục rule định tuyến host (`repair_host_ip_rule`, `pref 22000`) và rule DNAT UDP NetBird (`ensure_container_udp_forward`) nếu `netd` khởi động lại.
+  - Phục hồi Wi-Fi 2 tầng: **TIER-1** (`wpa_cli reassociate` → `disconnect/reconnect`, không bật UI) và **TIER-2** (bật tạm Android UI chỉ khi TIER-1 thất bại hoàn toàn).
+- **Quản lý trần xung CPU Snapdragon 865** ([`scripts/s20u_cpu_cap.sh`](scripts/s20u_cpu_cap.sh)): Chuyển nhanh giữa các profile `1.8` / `1.9` / `2.0` / `2.1` / `2.2` / `2.25` / `max` qua `msm_performance/parameters/cpu_max_freq` và `scaling_max_freq` (hỗ trợ gọi trực tiếp từ bên trong LXC qua [`scripts/lxc/s20u-cpu-cap`](scripts/lxc/s20u-cpu-cap)).
 
 ---
 
@@ -35,17 +39,25 @@ Tự động cấu hình qua [`scripts/setup_autostart.sh`](scripts/setup_autost
 | [`build_local.sh`](build_local.sh) | Script build kernel + đóng gói `boot_docker.tar` chuẩn Odin |
 | [`config/docker.config`](config/docker.config) | Fragment Kconfig cho Docker/LXC + `CONFIG_LOCALVERSION="-diepkhoa"` |
 | [`.github/workflows/build.yml`](.github/workflows/build.yml) | Workflow CI build tự động trên `ubuntu-22.04` & tạo GitHub Release |
-| [`scripts/setup_autostart.sh`](scripts/setup_autostart.sh) | Cài đặt `/data/adb/service.d/s20u_server_boot.sh` & `/data/adb/s20u_server.conf` |
-| [`scripts/s20u_charge_limit.sh`](scripts/s20u_charge_limit.sh) | Script giới hạn sạc pin & kiểm tra trạng thái nguồn |
+| [`scripts/setup_autostart.sh`](scripts/setup_autostart.sh) | Cài đặt trọn bộ `/data/adb/service.d/`, `/data/adb/bin/` & file cấu hình |
+| [`scripts/s20u_charge_limit.sh`](scripts/s20u_charge_limit.sh) | Giới hạn sạc pin hysteresis `50–60%` & kiểm tra trạng thái pin |
+| [`scripts/s20u_net_watchdog.sh`](scripts/s20u_net_watchdog.sh) | Watchdog mạng Headless, gia hạn DHCP 4h, sửa `ip rule` & giữ DNAT NetBird |
+| [`scripts/s20u_udhcpc_noop.sh`](scripts/s20u_udhcpc_noop.sh) | Hook no-op cho `busybox udhcpc` để giữ nguyên policy routing của `netd` |
+| [`scripts/s20u_cpu_cap.sh`](scripts/s20u_cpu_cap.sh) | Quản lý trần xung CPU (`1.8`..`max`) trên Android host |
+| [`scripts/lxc/ollama-override.conf`](scripts/lxc/ollama-override.conf) | Drop-in systemd tối ưu Ollama (`f16` KV, `ctx=8192`, `cache_ram=256`, `CPU 4–7`) |
+| [`scripts/lxc/android-sh`](scripts/lxc/android-sh) | Cầu nối ADB TCP (`172.28.0.1:5555`) chạy lệnh root Android host từ LXC |
+| [`scripts/lxc/s20u-cpu-cap`](scripts/lxc/s20u-cpu-cap) | Wrapper gọi `s20u_cpu_cap.sh` ngay trong container LXC |
 
 ---
 
 ## Cài đặt nhanh
 
 1. **Nạp Kernel qua Odin**: Tải `boot_docker.tar` tại mục **Releases**, nạp vào slot **AP** cùng `vbmeta_disabled.tar` (nếu cần tắt AVB lần đầu) ở Download Mode.
-2. **Cấp quyền Root & cài tự động hóa**: Mở Termux / ADB root shell và chạy:
+2. **Cấp quyền Root & cài tự động hóa Android host**: Mở Termux / ADB root shell và chạy:
    ```sh
    su -c "curl -fsSL https://raw.githubusercontent.com/diepkhoa/s20u-z3q-kernel/main/scripts/setup_autostart.sh | sh"
    ```
-3. **Cài container Linux & stack monitor**: Dùng `Droidspaces` tạo container (Debian/Ubuntu), cài Docker, NetBird và chạy node AI System 1 / monitor (JEV, Ollama, dịch vụ lọc log).
-4. **Chuyển sang Headless 24/7**: Chỉnh `HEADLESS_STOP=1` và đúng tên container (`DROIDSPACES_CONTAINER`) trong `/data/adb/s20u_server.conf`.
+3. **Cài container Linux & stack AI/Docker**:
+   - Dùng `Droidspaces` tạo container Debian (`AI-local-node`), cài Docker, NetBird và Ollama.
+   - Chép [`scripts/lxc/ollama-override.conf`](scripts/lxc/ollama-override.conf) vào `/etc/systemd/system/ollama.service.d/override.conf`, [`scripts/lxc/android-sh`](scripts/lxc/android-sh) và [`scripts/lxc/s20u-cpu-cap`](scripts/lxc/s20u-cpu-cap) vào `/usr/local/bin/`.
+4. **Chuyển sang Headless 24/7**: Chỉnh `HEADLESS_STOP=1`, `HEADLESS_STOP_MEDIA=1`, `CONTAINER_UDP_FORWARD` và tên container (`DROIDSPACES_CONTAINER`) trong `/data/adb/s20u_server.conf`.

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -e
+exec /usr/local/bin/android-sh "/data/adb/bin/s20u_cpu_cap.sh $*"

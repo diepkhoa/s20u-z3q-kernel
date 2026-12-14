@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -e
+adb connect 172.28.0.1:5555 >/dev/null 2>&1 || true
+if [ $# -eq 0 ]; then
+    exec adb -s 172.28.0.1:5555 shell su
+else
+    printf "%s\n" "$*" | adb -s 172.28.0.1:5555 shell su
+fi

@@ -1,85 +1,59 @@
 #!/system/bin/sh
-# Quan ly gioi han sac cho Samsung Galaxy S20 Ultra (SM-G988N / z3q)
-# Su dung sysfs cap kernel: batt_full_capacity + batt_slate_mode
+# Quan ly gioi han sac voi hysteresis cho Samsung Galaxy S20 Ultra (SM-G988N / z3q)
+# Su dung sysfs cap kernel: batt_full_capacity (hardware bypass) + batt_slate_mode (hysteresis)
 
 BATT_DIR="/sys/class/power_supply/battery"
 CONF_FILE="/data/adb/s20u_server.conf"
-
-# Gia tri mac dinh
-CHARGE_LIMIT=80
-
-if [ -f "$CONF_FILE" ]; then
-    # shellcheck disable=SC1090
-    . "$CONF_FILE"
-fi
-
-show_status() {
-    echo "=== Trang thai Pin & Sac S20 Ultra ==="
-    for f in capacity status health temp voltage_now current_now batt_full_capacity batt_slate_mode store_mode; do
-        if [ -r "$BATT_DIR/$f" ]; then
-            val=$(cat "$BATT_DIR/$f" 2>/dev/null || echo "N/A")
-            echo "  $f = $val"
-        fi
-    done
-    echo "  super_fast_charging = $(settings get system super_fast_charging 2>/dev/null || echo N/A)"
-    echo "  adaptive_fast_charging = $(settings get system adaptive_fast_charging 2>/dev/null || echo N/A)"
-}
+CHARGE_LIMIT=60
+CHARGE_MIN=50
+[ -f "$CONF_FILE" ] && . "$CONF_FILE"
 
 apply_limit() {
-    limit="${1:-$CHARGE_LIMIT}"
-    if [ "$limit" -lt 40 ] || [ "$limit" -gt 95 ] 2>/dev/null; then
-        echo "ERROR: CHARGE_LIMIT ($limit) phai nam trong khoang 40..95"
-        exit 1
+    max_lim="${1:-$CHARGE_LIMIT}"
+    min_lim="${2:-$CHARGE_MIN}"
+    do_settings="${3:-0}"
+
+    if [ "$do_settings" = "1" ]; then
+        settings put system adaptive_fast_charging 0 2>/dev/null || true
+        settings put system super_fast_charging 0 2>/dev/null || true
+        settings put system wireless_fast_charging 0 2>/dev/null || true
     fi
 
-    # 1. Tat sac nhanh / sac sieu nhanh de giu nhiet do thap khi chay 24/7
-    settings put system adaptive_fast_charging 0 2>/dev/null || true
-    settings put system super_fast_charging 0 2>/dev/null || true
-    settings put system wireless_fast_charging 0 2>/dev/null || true
-
-    # 2. Dat nguong bao ve pin cap kernel Samsung (ngat sac tai limit%, sac lai khi <= limit-2%)
     if [ -w "$BATT_DIR/batt_full_capacity" ]; then
-        echo "$limit" > "$BATT_DIR/batt_full_capacity"
-        echo "Da dat batt_full_capacity = ${limit}%"
-    else
-        echo "WARN: Khong ghi duoc $BATT_DIR/batt_full_capacity (can quyen root)"
+        cur_full=$(cat "$BATT_DIR/batt_full_capacity" 2>/dev/null || echo "")
+        [ "$cur_full" != "$max_lim" ] && echo "$max_lim" > "$BATT_DIR/batt_full_capacity"
     fi
 
-    # 3. Neu pin hien tai cao hon nguong + 2%, tam bat batt_slate_mode=1 de xa nhe ve nguong
     if [ -r "$BATT_DIR/capacity" ] && [ -w "$BATT_DIR/batt_slate_mode" ]; then
         cap=$(cat "$BATT_DIR/capacity" 2>/dev/null || echo 0)
-        if [ "$cap" -gt $((limit + 2)) ]; then
-            echo 1 > "$BATT_DIR/batt_slate_mode"
-            echo "Pin hien tai (${cap}%) > ${limit}% -> bat tam batt_slate_mode=1 de ha ve nguong"
-        else
-            echo 0 > "$BATT_DIR/batt_slate_mode"
+        cur_slate=$(cat "$BATT_DIR/batt_slate_mode" 2>/dev/null || echo 0)
+        if [ "$cap" -gt $((max_lim + 1)) ]; then
+            [ "$cur_slate" != "1" ] && echo 1 > "$BATT_DIR/batt_slate_mode"
+        elif [ "$cap" -le "$min_lim" ]; then
+            [ "$cur_slate" != "0" ] && echo 0 > "$BATT_DIR/batt_slate_mode"
         fi
     fi
 }
 
 case "${1:-apply}" in
-    status)
-        show_status
-        ;;
     loop)
-        # Vong lap nhe kiem tra moi 60s de tu nha batt_slate_mode khi pin da ve nguong
         while true; do
-            if [ -f "$CONF_FILE" ]; then
-                # shellcheck disable=SC1090
-                . "$CONF_FILE"
-            fi
-            if [ "${POWER_MODE:-battery_limit}" = "battery_limit" ]; then
-                apply_limit "$CHARGE_LIMIT" >/dev/null 2>&1 || true
-            fi
+            [ -f "$CONF_FILE" ] && . "$CONF_FILE"
+            [ "${POWER_MODE:-battery_limit}" = "battery_limit" ] && apply_limit "$CHARGE_LIMIT" "${CHARGE_MIN:-50}" 0 >/dev/null 2>&1 || true
             sleep 60
+        done
+        ;;
+    status)
+        echo "CONF: CHARGE_MIN=${CHARGE_MIN:-50}% CHARGE_LIMIT=${CHARGE_LIMIT}% POWER_MODE=${POWER_MODE:-battery_limit}"
+        for f in capacity status health temp voltage_now current_now batt_full_capacity batt_slate_mode; do
+            [ -r "$BATT_DIR/$f" ] && echo "$f=$(cat "$BATT_DIR/$f")"
         done
         ;;
     *)
         if [ "${1:-}" = "apply" ]; then
-            apply_limit "$CHARGE_LIMIT"
+            apply_limit "$CHARGE_LIMIT" "${CHARGE_MIN:-50}" 1
         else
-            apply_limit "$1"
+            apply_limit "$1" "${2:-$CHARGE_MIN}" 1
         fi
-        show_status
         ;;
 esac
