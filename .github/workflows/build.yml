@@ -11,6 +11,15 @@ on:
         options:
           - docker
           - baseline
+      camera_mem_mb:
+        description: 'Dung luong camera_mem_region (MiB) cho goi DTBO headless'
+        required: false
+        default: '32'
+        type: choice
+        options:
+          - '32'
+          - '64'
+          - '1024'
   push:
     branches:
       - main
@@ -53,22 +62,122 @@ jobs:
       - name: Thuc thi kich ban bien dich chuan
         env:
           BUILD_MODE: ${{ github.event.inputs.build_mode || 'docker' }}
+          CAMERA_MEM_MB: ${{ github.event.inputs.camera_mem_mb || '32' }}
         run: |
           dos2unix build_local.sh config/docker.config
           chmod +x ./build_local.sh
           ./build_local.sh
 
-      - name: Kiem tra nhị phan boot.img va dtbo.img
+      - name: Kiem tra nhi phan boot.img va dtbo.img
+        env:
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'docker' }}
+          CAMERA_MEM_MB: ${{ github.event.inputs.camera_mem_mb || '32' }}
         run: |
           python3 - <<'EOF'
-          import os, struct, tarfile
+          import hashlib, os, struct, tarfile
 
           out = "output"
+          mode = os.environ.get("BUILD_MODE", "docker")
+          cam_mb = int(os.environ.get("CAMERA_MEM_MB", "32"))
+
+          def sha256_bytes(b):
+              return hashlib.sha256(b).hexdigest()
+
+          def sha256_file(path):
+              with open(path, "rb") as f:
+                  return sha256_bytes(f.read())
+
+          def parse_fdt_props(blob):
+              magic, _, off_struct, off_strings, _, _, _, _, _, sz_struct = struct.unpack_from(">10I", blob, 0)
+              assert magic == 0xD00DFEED, f"FDT magic khong hop le: {magic:#x}"
+              p = off_struct
+              stack = []
+              res = {}
+              while p < off_struct + sz_struct:
+                  tok = struct.unpack_from(">I", blob, p)[0]
+                  p += 4
+                  if tok == 1:
+                      end = blob.index(b"\x00", p)
+                      name = blob[p:end].decode("utf-8", "replace")
+                      p = (end + 4) & ~3
+                      stack.append(name)
+                  elif tok == 2:
+                      stack.pop()
+                  elif tok == 3:
+                      plen, nameoff = struct.unpack_from(">2I", blob, p)
+                      p += 8
+                      val = blob[p:p + plen]
+                      p = (p + plen + 3) & ~3
+                      nend = blob.index(b"\x00", off_strings + nameoff)
+                      pname = blob[off_strings + nameoff:nend].decode("utf-8", "replace")
+                      path = "/" + "/".join(x for x in stack if x)
+                      if path == "/" and pname in ("model", "qcom,board-id"):
+                          res[(path, pname)] = val
+                      elif path.endswith("/camera_mem_region") or path.endswith("/qcom,ion-heap@30"):
+                          res[(path, pname)] = val
+                  elif tok == 9:
+                      break
+              return res
+
+          def verify_dtbo(path, expected_size, expected_rbin):
+              with open(path, "rb") as f:
+                  data = f.read()
+              magic, total_size, hdr_size, entry_size, entry_cnt, entries_off, page_size, version = struct.unpack_from(">8I", data, 0)
+              assert magic == 0xD7B7AB1E, f"{path}: dtbo magic khong hop le: {magic:#x}"
+              assert entry_cnt == 5, f"{path}: entry_cnt={entry_cnt}, expected 5"
+              found_boards = set()
+              for i in range(entry_cnt):
+                  off = entries_off + i * entry_size
+                  dt_size, dt_offset = struct.unpack_from(">2I", data, off)
+                  props = parse_fdt_props(data[dt_offset:dt_offset + dt_size])
+                  model_raw = props.get(("/", "model"), b"")
+                  model = model_raw.rstrip(b"\x00").decode("utf-8", "replace")
+                  if "Z3Q KOR" not in model:
+                      continue
+                  board_id_raw = props[("/", "qcom,board-id")]
+                  _, rev = struct.unpack(">2I", board_id_raw)
+                  found_boards.add(rev)
+
+                  cam_path = next(p for (p, _) in props if p.endswith("/camera_mem_region"))
+                  ion_path = next(p for (p, _) in props if p.endswith("/qcom,ion-heap@30") and not p.startswith("/__local_fixups__"))
+
+                  sz_hi, sz_lo = struct.unpack(">2I", props[(cam_path, "size")])
+                  size_val = (sz_hi << 32) | sz_lo
+                  rbin_val = struct.unpack(">I", props[(cam_path, "rbin_size")])[0]
+                  al_hi, al_lo = struct.unpack(">2I", props[(cam_path, "alignment")])
+                  align_val = (al_hi << 32) | al_lo
+                  phandle_val = struct.unpack(">I", props[(cam_path, "phandle")])[0]
+                  mem_reg_val = struct.unpack(">I", props[(ion_path, "memory-region")])[0]
+                  heap_type = props[(ion_path, "qcom,ion-heap-type")].rstrip(b"\x00").decode("utf-8")
+
+                  assert size_val == expected_size, f"{path} board {rev}: size={size_val:#x}, expected {expected_size:#x}"
+                  assert rbin_val == expected_rbin, f"{path} board {rev}: rbin_size={rbin_val:#x}, expected {expected_rbin:#x}"
+                  assert align_val == 0x2000000, f"{path} board {rev}: alignment={align_val:#x}, expected 0x2000000"
+                  assert phandle_val == 0x83, f"{path} board {rev}: phandle={phandle_val:#x}, expected 0x83"
+                  assert mem_reg_val == 0x83, f"{path} board {rev}: ion memory-region={mem_reg_val:#x}, expected 0x83"
+                  assert heap_type == "RBIN", f"{path} board {rev}: ion-heap-type={heap_type!r}, expected 'RBIN'"
+              assert found_boards == {13, 14, 15, 16}, f"{path}: thieu board Z3Q KOR, found={sorted(found_boards)}"
+              print(f"DTBO OK ({os.path.basename(path)}): 4/4 Z3Q KOR boards size={expected_size // (1024*1024)} MiB, rbin={expected_rbin // (1024*1024)} MiB")
+
+          def verify_tar(tar_name, expected_files):
+              tar_path = os.path.join(out, tar_name)
+              assert os.path.isfile(tar_path), f"Thieu file tar: {tar_path}"
+              with tarfile.open(tar_path, "r") as tf:
+                  members = tf.getmembers()
+                  names = [m.name for m in members]
+                  assert names == list(expected_files.keys()), f"{tar_name}: members={names}, expected={list(expected_files.keys())}"
+                  for m in members:
+                      actual_sha = sha256_bytes(tf.extractfile(m).read())
+                      expected_sha = sha256_file(expected_files[m.name])
+                      assert actual_sha == expected_sha, f"{tar_name}::{m.name} SHA256 khong khop!"
+              print(f"Tar OK ({tar_name}): {list(expected_files.keys())}")
+
           with open(os.path.join(out, "Image-dtb"), "rb") as f:
               hdr = f.read(32)
           assert hdr[:16] == b"UNCOMPRESSED_IMG", f"Image-dtb header khong hop le: {hdr[:16]!r}"
 
-          with open(os.path.join(out, "boot.img"), "rb") as f:
+          boot_path = os.path.join(out, "boot.img")
+          with open(boot_path, "rb") as f:
               boot = f.read()
           assert boot[:8] == b"ANDROID!", f"boot.img magic khong hop le: {boot[:8]!r}"
           ksize, _, rsize, _, ssize, _, _, pagesize, hdrver = struct.unpack_from("<9I", boot, 8)
@@ -77,17 +186,20 @@ jobs:
           assert b"AVBf" not in boot[-4096:], "boot.img khong duoc dinh AVBf footer cu"
           print(f"boot.img OK: size={len(boot)}, ksize={ksize}, rsize={rsize}, pagesize={pagesize}, hdrver={hdrver}")
 
-          with open(os.path.join(out, "dtbo.img"), "rb") as f:
-              dtbo_magic = struct.unpack(">I", f.read(4))[0]
-          assert dtbo_magic == 0xD7B7AB1E, f"dtbo.img magic khong hop le: {dtbo_magic:#x}"
-          print(f"dtbo.img OK: magic={dtbo_magic:#x}")
+          std_dtbo = os.path.join(out, "dtbo.img")
+          verify_dtbo(std_dtbo, 1024 * 1024 * 1024, 0x32000000)
 
-          tar_files = [fn for fn in os.listdir(out) if fn.endswith(".tar") and not fn.startswith("boot_only_")]
-          assert tar_files, "Thieu file .tar dau ra"
-          with tarfile.open(os.path.join(out, tar_files[0]), "r") as tf:
-              names = tf.getnames()
-          assert "boot.img" in names and "dtbo.img" in names, f"Tar thieu boot.img/dtbo.img: {names}"
-          print(f"Tar OK ({tar_files[0]}): {names}")
+          verify_tar(f"boot_{mode}.tar", {"boot.img": boot_path, "dtbo.img": std_dtbo})
+          verify_tar(f"boot_only_{mode}.tar", {"boot.img": boot_path})
+          verify_tar(f"dtbo_only_{mode}.tar", {"dtbo.img": std_dtbo})
+
+          if mode == "docker" and cam_mb != 1024:
+              tag = f"headless_{cam_mb}m"
+              hl_dtbo = os.path.join(out, f"dtbo_{tag}.img")
+              exp = cam_mb * 1024 * 1024
+              verify_dtbo(hl_dtbo, exp, exp)
+              verify_tar(f"dtbo_only_docker_{tag}.tar", {"dtbo.img": hl_dtbo})
+              verify_tar(f"boot_docker_{tag}.tar", {"boot.img": boot_path, "dtbo.img": hl_dtbo})
           EOF
 
       - name: Luu tru Artifact kiem thu
@@ -106,13 +218,18 @@ jobs:
           body: |
             ### Ban phat hanh Kernel S20 Ultra (G988N / z3q)
             * Nen tang: GoRhanHee SM8250 Kernel + Toolchain LLVM 10.0 / GCC 4.9 + AIK_z3q.
-            * Dong goi: `boot.img` (`Image-dtb`) + `dtbo.img` chuan Odin AP.
+            * Dong goi chuan (Camera 1024 MiB): `boot_docker.tar` (`boot.img` + `dtbo.img`), `boot_only_docker.tar`, `dtbo_only_docker.tar` (cung dung de rollback DTBO).
+            * Dong goi Headless (+992 MiB RAM, `camera_mem_region=32 MiB`): `dtbo_only_docker_headless_32m.tar` va `boot_docker_headless_32m.tar` (chi dung cho may da thao/khong dung camera).
             * Tich hop: Docker Native (Namespaces, Cgroups v1/v2, OverlayFS, Bridge NAT, USB-LAN RTL8152/AX88179).
             * Quyen Root: KernelSU-Next (commit effdc4fc) + SuSFS.
           files: |
             output/boot_docker.tar
             output/boot_only_docker.tar
+            output/dtbo_only_docker.tar
+            output/boot_docker_headless_32m.tar
+            output/dtbo_only_docker_headless_32m.tar
             output/Image-dtb
             output/boot.img
             output/dtbo.img
+            output/dtbo_headless_32m.img
             output/effective.config
