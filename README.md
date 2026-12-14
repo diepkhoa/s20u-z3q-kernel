@@ -18,6 +18,7 @@ Biến chiếc Samsung Galaxy S20 Ultra 5G (Snapdragon 865, 12 GB RAM, Android 1
 - **Xuất song song 2 biến thể DTBO trong 1 lần build CI:**
   - **Bản chuẩn (`1024 MiB` camera):** `boot_docker.tar`, `boot_only_docker.tar`, `dtbo_only_docker.tar` (giữ nguyên tương thích camera và dùng làm file rollback).
   - **Bản Headless (`CAMERA_MEM_MB=32`, thu hồi `+992 MiB` RAM thật):** `dtbo_only_docker_headless_32m.tar` & `boot_docker_headless_32m.tar` — rút `camera_mem_region` từ `1,024 MiB` xuống `32 MiB` trên cả 4 board `Z3Q KOR` (`r13`–`r16`), nâng `MemTotal` từ `10,857,520 kB` (`10.35 GiB`) lên **`11,873,320 kB` (`11.32 GiB`)** mà không đụng `boot.img` hay `/data` *(chỉ dùng cho máy headless/đã tháo camera)*.
+- **Chuẩn hóa báo cáo RAM `MemAvailable` (`fs/proc/meminfo.c`):** Cộng phần `HugepagePool` (`~1.75 GiB` trang trống 2 MiB của `kzerod` Samsung) vào `MemAvailable` khi build `BUILD_MODE=docker`, giúp `free -m`, `prometheus-node-exporter` và Grafana hiển thị đúng dung lượng RAM khả dụng thực tế (không bị báo ảo tăng ~1.75 GiB).
 - Kích hoạt đầy đủ các tính năng cho Docker/LXC trong [`config/docker.config`](config/docker.config):
   - Namespaces (`UTS`, `IPC`, `USER`, `PID`, `NET`, `MOUNT`) & Cgroups (`CPU`, `CPUACCT`, `DEVICES`, `FREEZER`, `CPUSETS`, `MEMCG` + swap).
   - `OverlayFS` (`overlay2`), `Bridge` + `Bridge Netfilter`, `VETH`, `VXLAN`, `IPVS`, `xt_comment`, `REDIRECT`, `SYSVIPC`.
