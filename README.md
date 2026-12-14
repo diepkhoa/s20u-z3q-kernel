@@ -15,6 +15,9 @@ Biến chiếc Samsung Galaxy S20 Ultra 5G (Snapdragon 865, 12 GB RAM, Android 1
 
 ### 1. Kernel `4.19.113-diepkhoa` (Build qua GitHub Actions CI)
 - Dựa trên cây nhân hợp nhất `GoRhanHee/kernel_samsung_sm8250` (`x1q` + `z3q_kor_singlex_defconfig`) kèm `KernelSU-Next` + `SuSFS` và đóng gói chuẩn firmware `G988NKSS8IYC2` bằng `AIK_z3q --original` + `dtbo.img`.
+- **Xuất song song 2 biến thể DTBO trong 1 lần build CI:**
+  - **Bản chuẩn (`1024 MiB` camera):** `boot_docker.tar`, `boot_only_docker.tar`, `dtbo_only_docker.tar` (giữ nguyên tương thích camera và dùng làm file rollback).
+  - **Bản Headless (`CAMERA_MEM_MB=32`, thu hồi `+992 MiB` RAM thật):** `dtbo_only_docker_headless_32m.tar` & `boot_docker_headless_32m.tar` — rút `camera_mem_region` từ `1,024 MiB` xuống `32 MiB` trên cả 4 board `Z3Q KOR` (`r13`–`r16`), nâng `MemTotal` từ `10,857,520 kB` (`10.35 GiB`) lên **`11,873,320 kB` (`11.32 GiB`)** mà không đụng `boot.img` hay `/data` *(chỉ dùng cho máy headless/đã tháo camera)*.
 - Kích hoạt đầy đủ các tính năng cho Docker/LXC trong [`config/docker.config`](config/docker.config):
   - Namespaces (`UTS`, `IPC`, `USER`, `PID`, `NET`, `MOUNT`) & Cgroups (`CPU`, `CPUACCT`, `DEVICES`, `FREEZER`, `CPUSETS`, `MEMCG` + swap).
   - `OverlayFS` (`overlay2`), `Bridge` + `Bridge Netfilter`, `VETH`, `VXLAN`, `IPVS`, `xt_comment`, `REDIRECT`, `SYSVIPC`.
@@ -52,7 +55,10 @@ Tự động cài đặt qua [`scripts/setup_autostart.sh`](scripts/setup_autost
 
 ## Cài đặt nhanh
 
-1. **Nạp Kernel qua Odin**: Tải `boot_docker.tar` tại mục **Releases**, nạp vào slot **AP** cùng `vbmeta_disabled.tar` (nếu cần tắt AVB lần đầu) ở Download Mode.
+1. **Nạp Kernel qua Odin**:
+   - **Cài mới / máy vẫn còn camera:** Tải `boot_docker.tar` tại mục **Releases**, nạp vào slot **AP** cùng `vbmeta_disabled.tar` (nếu cần tắt AVB lần đầu) ở Download Mode.
+   - **Thu hồi `+992 MiB` RAM cho máy Headless (đang chạy sẵn `4.19.113-diepkhoa`):** Tải **`dtbo_only_docker_headless_32m.tar`** nạp vào slot **AP** (chỉ ghi phân vùng `dtbo`, giữ nguyên `boot.img` và `/data`). Muốn hoàn tác về `1024 MiB` camera chỉ cần flash lại **`dtbo_only_docker.tar`**.
+   - *(Lưu ý: `workflow_dispatch` hỗ trợ tùy chọn `camera_mem_mb` gồm `32`, `64`, `1024`; CI tự động kiểm chứng nhị phân FDT cho cả 4 board `r13`–`r16`).*
 2. **Cấp quyền Root & cài tự động hóa Android host**: Mở Termux / ADB root shell và chạy:
    ```sh
    su -c "curl -fsSL https://raw.githubusercontent.com/diepkhoa/s20u-z3q-kernel/main/scripts/setup_autostart.sh | sh"
