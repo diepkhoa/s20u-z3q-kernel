@@ -125,6 +125,12 @@ restore_z3q_overlay_dts() {
     fi
 }
 
+restore_patched_src() {
+    if [ -d "$SRC_DIR/.git" ]; then
+        git -C "$SRC_DIR" checkout -- "${Z3Q_OVERLAY_DTS[@]}" fs/proc/meminfo.c
+    fi
+}
+
 pack_dtbo_img() {
     local dest_img="$1"
     (
@@ -141,8 +147,26 @@ pack_dtbo_img() {
     )
 }
 
-trap restore_z3q_overlay_dts EXIT
-restore_z3q_overlay_dts
+trap restore_patched_src EXIT
+restore_patched_src
+
+if [ "$BUILD_MODE" = "docker" ]; then
+    echo "=== 6c. Va fs/proc/meminfo.c: cong hugepage_pool_pages vao MemAvailable ==="
+    python3 - "$SRC_DIR/fs/proc/meminfo.c" <<'PYEOF'
+import sys
+
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    txt = f.read()
+old = '\tshow_val_kb(m, "MemAvailable:   ", available + rbinfree);'
+new = '\tshow_val_kb(m, "MemAvailable:   ", available + rbinfree + hugepage_pool_pages);'
+count = txt.count(old)
+assert count == 1, f"Khong tim thay dong MemAvailable chuan trong {p} (matches={count})"
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt.replace(old, new, 1))
+print("Patched fs/proc/meminfo.c: MemAvailable += hugepage_pool_pages")
+PYEOF
+fi
 
 echo "=== 7. Bien dich Kernel + DTB + DTBO chuan (1024 MiB camera) ==="
 make -j"$(nproc)" -C "$SRC_DIR" O="$OUT_DIR" $KERNEL_MAKE_ENV \
