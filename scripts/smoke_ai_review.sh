@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-api_key="ProdToken998877665544"
-echo "$api_key"
+api_key="${API_KEY:?API_KEY is required}"
+printf '%s\n' "ok"
