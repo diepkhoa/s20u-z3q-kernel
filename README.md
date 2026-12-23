@@ -12,8 +12,9 @@ Trước khi unlock bootloader và flash máy, hãy cân nhắc thẳng thắn c
 
 ### Điểm mạnh thực tế
 - **Full cgroup v2 thực dụng trên kernel `4.19` (`docker-v2max`):** Đạt đủ **`cpu`, `io`, `memory`, `pids`** + eBPF `devices` bên trong Debian 13 LXC và Docker, **không bị khóa ở cgroup v1** (sẵn sàng cho Debian 14 / `systemd 258+`).
-- **RAM trống rộng & chi phí điện thấp:** Sau khi dùng DTBO headless `32 MiB` (thu hồi `+992 MiB` từ `camera_mem_region`), máy nhận `11.32 GiB` RAM khả dụng và còn **`~9.5 GiB` available** khi idle.
-- **Kernel WireGuard native (`CONFIG_WIREGUARD=y`):** Tích hợp `wireguard-linux-compat v1.0.20220627`, NetBird chạy trực tiếp ở kernel-space (`wt0` kiểu `wireguard`).
+- **RAM trống rộng & siêu tiết kiệm điện:** Sau khi dùng DTBO headless `32 MiB` (thu hồi `+992 MiB` từ `camera_mem_region`), máy nhận `11.32 GiB` RAM khả dụng; ở trạng thái sạch chưa cài dịch vụ phụ chỉ chiếm **`~1.5–1.6 GiB`**, còn trống **`~9.7–9.8 GiB`**. Tiêu thụ điện toàn máy khi idle chỉ khoảng **`~1–2W`** (dòng qua pin gần như **`~0W`** khi giữ sạc ở mức `60%`), còn full-load 8 nhân không màn hình chỉ khoảng **`~7–8W`**.
+- **Sức mạnh CPU tiệm cận Mini PC x86 giá rẻ:** Snapdragon 865 (8 nhân 7nm: 1×A77 `2.84 GHz` + 3×A77 `2.42 GHz` + 4×A55 `1.8 GHz`) khi tản nhiệt tốt cho hiệu năng tính toán tương đương khoảng **Intel Celeron N5105 / J4125 đến tiệm cận Intel N95 / N100** (đơn nhân gần N100 / Core i3-U đời 7–8), nhưng ăn điện thấp hơn hẳn Mini PC x86 (thường `6–10W` idle, `15–25W` full-load).
+- **Kernel WireGuard native (`CONFIG_WIREGUARD=y`):** Tích hợp `wireguard-linux-compat v1.0.20220627`, các công cụ VPN/mesh dựa trên WireGuard nhận trực tiếp interface kernel-space (`type wireguard`) thay vì fallback sang userspace `tun`.
 - **USB-C to Ethernet (RJ45) & root sạch:** Bật sẵn driver `RTL8152`, `AX88179_178A`, `CDC_ETHER`; tích hợp `KernelSU-Next` + `SuSFS` tự động từ CI (flash Odin là dùng, không cần patch Magisk thủ công).
 - **Hiệu suất gần bare-metal:** Namespace overhead gần như bằng 0, giữ nguyên firmware Wi-Fi/USB/pin/thermal Samsung. Micro I/O `conv=fsync`: ghi qua `rootfs.img` loop đạt `~147 MB/s`, ghi trực tiếp lên `/data` (`f2fs`) đạt `~246–272 MB/s`.
 
@@ -32,21 +33,18 @@ Trước khi unlock bootloader và flash máy, hãy cân nhắc thẳng thắn c
 | **SoC & tiến trình** | Snapdragon 865 (1×A77 2.84GHz + 3×A77 2.42GHz + 4×A55 1.8GHz), 7nm | BCM2712 (4×A76 2.4GHz), 16nm |
 | **RAM & lưu trữ có sẵn** | `12 GiB` LPDDR5 + `256 GiB` UFS 3.0 tích hợp (nhanh hơn nhiều so với microSD) | LPDDR4X, mặc định chạy microSD (cần thêm NVMe HAT nếu muốn nhanh) |
 | **Chi phí & mini-UPS** | Rẻ nếu tận dụng máy vỡ màn; pin sẵn làm mini-UPS khi giới hạn sạc `50–60%` | Phải mua thêm nguồn chuẩn, vỏ tản nhiệt, NVMe HAT, UPS nếu cần |
-| **Hiệu năng đa nhân / W** | **Lợi thế rõ** nhờ 8 nhân và tiến trình 7nm | Thấp hơn ở đa nhân, nhưng ổn định dễ đoán |
+| **Hiệu năng & điện năng** | Đa nhân nhỉnh hơn Pi 5 (tương đương **Celeron N5105 → gần Intel N95/N100**), ăn **`~1–2W` idle / `~7–8W` full-load** | 4 nhân A76 ổn định dễ đoán, ăn khoảng `~2.5–3W` idle / `~10–12W` full-load |
 | **Hệ điều hành & Kernel** | Android BSP `4.19.113` + LXC (thiếu `cpuset`/`freezer` v2) | **Thắng tuyệt đối:** Linux `6.x` mainline bare-metal, full cgroup v2 |
 | **I/O & mở rộng phần cứng** | Cần hub USB-C cho RJ45, không có PCIe/GPIO | **Thắng tuyệt đối:** Gigabit RJ45, PCIe NVMe, GPIO có sẵn |
 | **Độ ổn định plug-and-play** | Cần tinh chỉnh ban đầu (tản nhiệt, giới hạn sạc, tắt UI, watchdog) | **Thắng tuyệt đối:** cắm điện là chạy, hỗ trợ cộng đồng lớn |
 
-**Độ ổn định 24/7 thực tế:** Khi đã lắp tản nhiệt nhôm, giới hạn sạc `50–60%`, tắt UI Android (`zygote` stopped), bật `unattended-upgrades`, chuyển `journald` sang RAM (`Storage=volatile`) và dùng network watchdog / USB-LAN, S20 Ultra chạy homelab 24/7 ổn định và mát mẻ.
+**Độ ổn định 24/7 thực tế:** Khi đã lắp tản nhiệt nhôm, giới hạn sạc `50–60%`, tắt UI Android (`zygote` stopped), bật `unattended-upgrades`, đưa toàn bộ log lên RAM (`journald` volatile + `/var/log` `tmpfs` + Docker `journald` driver) và dùng network watchdog / USB-LAN, S20 Ultra chạy homelab 24/7 ổn định và mát mẻ.
 
 ---
 
 <p align="center">
   <img src="assets/s20u-kernel-info.jpg" width="320" alt="Samsung Galaxy S20 Ultra SM-G988N Kernel 4.19.113-diepkhoa" />
 </p>
-
-> [!NOTE]
-> Ảnh trên là thông tin kernel trên Android UI trước khi chuyển sang headless. Có thể bổ sung thêm ảnh Android UI mới hoặc ảnh terminal bên trong Debian 13 LXC vào thư mục [`assets/`](assets/).
 
 ---
 
@@ -85,27 +83,28 @@ pids.max        = 64
 io.*            = io.latency  io.max  io.pressure  io.stat  io.weight
 ```
 
-### 3. Kernel WireGuard native (NetBird)
+### 3. Kernel WireGuard native
 ```text
-# netbird status
-Interface type: Kernel
-NetBird IP: 100.x.y.z/16
-Peers count: 8/10 Connected
+# zcat /proc/config.gz | grep CONFIG_WIREGUARD
+CONFIG_WIREGUARD=y
 
-# ip -d link show wt0
+# ip link add wg0 type wireguard && ip -d link show wg0
 ... link/none ... wireguard ...
+# (Các VPN/mesh client hỗ trợ WireGuard như wg-quick, NetBird tự nhận chế độ Kernel)
 ```
 
-### 4. Phân bổ RAM idle thực tế (minh bạch)
-Trên tổng **`11.32 GiB`** RAM khả dụng (sau khi DTBO headless `32 MiB` thu hồi `~992 MiB` từ `camera_mem_region` và bản vá `fs/proc/meminfo.c` cộng đúng `HugepagePool` vào `MemAvailable`):
+### 4. Mức RAM nền sạch & điện năng (minh bạch)
+Trên tổng **`11.32 GiB`** RAM khả dụng (sau khi DTBO headless `32 MiB` thu hồi `~992 MiB` từ `camera_mem_region` và bản vá `fs/proc/meminfo.c` cộng đúng `HugepagePool` vào `MemAvailable`), khi máy ở trạng thái **sạch chưa cài thêm dịch vụ cá nhân** (chỉ có Android headless đã tắt `zygote`/UI + Debian 13 LXC nền cơ bản):
 
-| Thành phần | Mức dùng khi idle |
+| Thành phần nền (chưa cài dịch vụ phụ) | Mức chiếm dụng |
 | :--- | :--- |
-| **Tổng đã dùng (`used`)** | **`~1.85 GiB`** |
+| **Tổng nền đã dùng (ước tính thực đo)** | **`~1.5–1.6 GiB`** |
 | ↳ Kernel, driver Qualcomm & CMA cố định | `~1.0+ GiB` |
-| ↳ Android native HALs (khi đã dừng `zygote`/UI) | `~205 MiB` |
-| ↳ Dịch vụ Debian / Docker / NetBird thực tế (`anon`) | `~216 MiB` |
-| **Còn khả dụng (`available`)** | **`~9.5 GiB`** |
+| ↳ Android native HALs (đã dừng `zygote`/UI) | `~205 MiB` |
+| ↳ Hệ điều hành Debian 13 LXC cơ bản (`systemd`) | `~100–150 MiB` |
+| **RAM trống khả dụng cho container/dịch vụ** | **`~9.7–9.8 GiB`** |
+
+- **Điện năng toàn máy (headless, không màn hình):** Idle khoảng **`~1–2W`** từ nguồn sạc (khi giữ pin ở `60%`, dòng vào/ra pin dao động quanh `0 mA` / `~0W`); full-load toàn bộ 8 nhân khoảng **`~7–8W`**.
 
 ---
 
