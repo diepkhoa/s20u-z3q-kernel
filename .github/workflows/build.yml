@@ -3,13 +3,15 @@ name: Build S20 Ultra Docker Kernel
 on:
   workflow_dispatch:
     inputs:
-      build_mode:
-        description: 'Che do build kernel'
+      profile:
+        description: 'Cau hinh kernel can build'
         required: true
-        default: 'docker'
+        default: 'both'
         type: choice
         options:
-          - docker
+          - both
+          - v2max
+          - safe
           - baseline
       camera_mem_mb:
         description: 'Dung luong camera_mem_region (MiB) cho goi DTBO headless'
@@ -40,8 +42,63 @@ permissions:
   contents: write
 
 jobs:
-  build-kernel:
+  prepare:
     runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PROFILE: ${{ github.event.inputs.profile || 'both' }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+
+          event = os.environ["EVENT_NAME"]
+          req = os.environ["INPUT_PROFILE"] if event == "workflow_dispatch" else "both"
+
+          profiles = {
+              "safe": {
+                  "name": "docker-safe",
+                  "build_mode": "docker",
+                  "extra_cmdline": "cgroup_no_v1=memory",
+                  "disable_rt_group_sched": "0",
+                  "artifact_suffix": "",
+              },
+              "v2max": {
+                  "name": "docker-v2max",
+                  "build_mode": "docker",
+                  "extra_cmdline": "cgroup_no_v1=memory,blkio,cpu",
+                  "disable_rt_group_sched": "1",
+                  "artifact_suffix": "_v2max",
+              },
+              "baseline": {
+                  "name": "baseline",
+                  "build_mode": "baseline",
+                  "extra_cmdline": "",
+                  "disable_rt_group_sched": "0",
+                  "artifact_suffix": "",
+              },
+          }
+
+          if req == "both":
+              include = [profiles["safe"], profiles["v2max"]]
+          else:
+              include = [profiles[req]]
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"matrix={json.dumps({'include': include})}\n")
+          print("Selected profiles:", [p["name"] for p in include])
+          EOF
+
+  build-kernel:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout Repo
@@ -53,25 +110,31 @@ jobs:
           sudo apt-get install -y \
             build-essential bc bison flex libssl-dev libelf-dev \
             git curl wget unzip python3 python-is-python3 libncurses5-dev \
-            cpio tar lz4 libncurses-dev dos2unix patch kmod rsync openssl \
-            libncurses5 libtinfo5 || true
+            cpio tar lz4 libncurses-dev dos2unix patch kmod rsync openssl
+          sudo apt-get install -y libncurses5 libtinfo5 || true
 
           sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5 2>/dev/null || true
           sudo ln -sf /lib/x86_64-linux-gnu/libncurses.so.6 /lib/x86_64-linux-gnu/libncurses.so.5 2>/dev/null || true
 
-      - name: Thuc thi kich ban bien dich chuan
+      - name: Thuc thi kich ban bien dich chuan (${{ matrix.name }})
         env:
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'docker' }}
+          BUILD_MODE: ${{ matrix.build_mode }}
           CAMERA_MEM_MB: ${{ github.event.inputs.camera_mem_mb || '32' }}
+          EXTRA_CMDLINE: ${{ matrix.extra_cmdline }}
+          DISABLE_RT_GROUP_SCHED: ${{ matrix.disable_rt_group_sched }}
+          ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
         run: |
           dos2unix build_local.sh config/docker.config
           chmod +x ./build_local.sh
           ./build_local.sh
 
-      - name: Kiem tra nhi phan boot.img va dtbo.img
+      - name: Kiem tra nhi phan boot.img va dtbo.img (${{ matrix.name }})
         env:
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'docker' }}
+          BUILD_MODE: ${{ matrix.build_mode }}
           CAMERA_MEM_MB: ${{ github.event.inputs.camera_mem_mb || '32' }}
+          EXTRA_CMDLINE: ${{ matrix.extra_cmdline }}
+          DISABLE_RT_GROUP_SCHED: ${{ matrix.disable_rt_group_sched }}
+          ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
         run: |
           python3 - <<'EOF'
           import hashlib, os, struct, tarfile
@@ -79,6 +142,9 @@ jobs:
           out = "output"
           mode = os.environ.get("BUILD_MODE", "docker")
           cam_mb = int(os.environ.get("CAMERA_MEM_MB", "32"))
+          extra_cmdline = os.environ.get("EXTRA_CMDLINE", "")
+          disable_rt = os.environ.get("DISABLE_RT_GROUP_SCHED", "0")
+          suffix = os.environ.get("ARTIFACT_SUFFIX", "")
 
           def sha256_bytes(b):
               return hashlib.sha256(b).hexdigest()
@@ -172,6 +238,27 @@ jobs:
                       assert actual_sha == expected_sha, f"{tar_name}::{m.name} SHA256 khong khop!"
               print(f"Tar OK ({tar_name}): {list(expected_files.keys())}")
 
+          # Verify effective.config flags
+          with open(os.path.join(out, "effective.config"), "r", encoding="utf-8") as f:
+              cfg_lines = {line.strip() for line in f}
+          if mode == "docker":
+              for sym in (
+                  "CONFIG_WIREGUARD=y",
+                  "CONFIG_NET_UDP_TUNNEL=y",
+                  "CONFIG_DST_CACHE=y",
+                  "CONFIG_CGROUP_BPF=y",
+                  "CONFIG_BLK_CGROUP_IOLATENCY=y",
+                  "CONFIG_IP6_NF_NAT=y",
+                  "CONFIG_IP6_NF_TARGET_MASQUERADE=y",
+              ):
+                  assert sym in cfg_lines, f"effective.config thieu {sym}"
+              if disable_rt == "1":
+                  assert "# CONFIG_RT_GROUP_SCHED is not set" in cfg_lines, "CONFIG_RT_GROUP_SCHED phai bi tat!"
+                  print("effective.config OK: WireGuard=y, IOLatency=y, IP6_MASQ=y, RT_GROUP_SCHED=off")
+              else:
+                  assert "CONFIG_RT_GROUP_SCHED=y" in cfg_lines, "effective.config thieu CONFIG_RT_GROUP_SCHED=y"
+                  print("effective.config OK: WireGuard=y, IOLatency=y, IP6_MASQ=y, RT_GROUP_SCHED=y")
+
           with open(os.path.join(out, "Image-dtb"), "rb") as f:
               hdr = f.read(32)
           assert hdr[:16] == b"UNCOMPRESSED_IMG", f"Image-dtb header khong hop le: {hdr[:16]!r}"
@@ -184,33 +271,73 @@ jobs:
           assert hdrver == 2, f"boot.img header_version={hdrver}, expected 2"
           assert rsize == 724381, f"boot.img rsize={rsize}, expected 724381 (original ramdisk with dev/proc/sys)"
           assert b"AVBf" not in boot[-4096:], "boot.img khong duoc dinh AVBf footer cu"
+
+          # Verify Android boot_img_hdr_v2 cmdline (512B @ 64) + extra_cmdline (1024B @ 608)
+          cmdline_raw = boot[64:576].split(b"\x00", 1)[0].decode("utf-8", "replace")
+          extra_raw = boot[608:1632].split(b"\x00", 1)[0].decode("utf-8", "replace")
+          full_cmdline = " ".join(x for x in (cmdline_raw, extra_raw) if x).strip()
+          tokens = full_cmdline.split()
+          if mode == "docker":
+              for tok in extra_cmdline.split():
+                  assert tok in tokens, f"boot.img cmdline thieu token {tok!r}: {full_cmdline!r}"
+              expected_cgroup = [tok for tok in extra_cmdline.split() if tok.startswith("cgroup_no_v1=")]
+              if expected_cgroup:
+                  actual_cgroup = [t for t in tokens if t.startswith("cgroup_no_v1=")]
+                  assert actual_cgroup == expected_cgroup, f"boot.img cmdline co cgroup_no_v1 trung/sai: actual={actual_cgroup!r}, expected={expected_cgroup!r}"
+          else:
+              assert not any(t.startswith("cgroup_no_v1") for t in tokens), f"baseline boot.img khong duoc co cgroup_no_v1: {full_cmdline!r}"
           print(f"boot.img OK: size={len(boot)}, ksize={ksize}, rsize={rsize}, pagesize={pagesize}, hdrver={hdrver}")
+          print(f"boot.img cmdline OK: {full_cmdline}")
 
           std_dtbo = os.path.join(out, "dtbo.img")
           verify_dtbo(std_dtbo, 1024 * 1024 * 1024, 0x32000000)
 
-          verify_tar(f"boot_{mode}.tar", {"boot.img": boot_path, "dtbo.img": std_dtbo})
-          verify_tar(f"boot_only_{mode}.tar", {"boot.img": boot_path})
-          verify_tar(f"dtbo_only_{mode}.tar", {"dtbo.img": std_dtbo})
+          verify_tar(f"boot_{mode}{suffix}.tar", {"boot.img": boot_path, "dtbo.img": std_dtbo})
+          verify_tar(f"boot_only_{mode}{suffix}.tar", {"boot.img": boot_path})
+          verify_tar(f"dtbo_only_{mode}{suffix}.tar", {"dtbo.img": std_dtbo})
 
           if mode == "docker" and cam_mb != 1024:
               tag = f"headless_{cam_mb}m"
               hl_dtbo = os.path.join(out, f"dtbo_{tag}.img")
               exp = cam_mb * 1024 * 1024
               verify_dtbo(hl_dtbo, exp, exp)
-              verify_tar(f"dtbo_only_docker_{tag}.tar", {"dtbo.img": hl_dtbo})
-              verify_tar(f"boot_docker_{tag}.tar", {"boot.img": boot_path, "dtbo.img": hl_dtbo})
+              verify_tar(f"dtbo_only_docker_{tag}{suffix}.tar", {"dtbo.img": hl_dtbo})
+              verify_tar(f"boot_docker_{tag}{suffix}.tar", {"boot.img": boot_path, "dtbo.img": hl_dtbo})
           EOF
 
-      - name: Luu tru Artifact kiem thu
+      - name: Luu tru Artifact kiem thu (${{ matrix.name }})
         uses: actions/upload-artifact@v4
         with:
-          name: s20u-z3q-${{ github.event.inputs.build_mode || 'docker' }}-${{ github.run_number }}
+          name: s20u-z3q-${{ matrix.name }}-${{ github.run_number }}
           path: output/*
           retention-days: 14
 
+  release:
+    needs: build-kernel
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Tai artifact safe
+        uses: actions/download-artifact@v4
+        with:
+          name: s20u-z3q-docker-safe-${{ github.run_number }}
+          path: release_safe
+
+      - name: Tai artifact v2max
+        uses: actions/download-artifact@v4
+        with:
+          name: s20u-z3q-docker-v2max-${{ github.run_number }}
+          path: release_v2max
+
+      - name: Gop file phat hanh
+        run: |
+          mkdir -p release_out
+          cp release_safe/* release_out/
+          cp release_v2max/*_v2max.tar release_out/
+          cp release_v2max/effective.config release_out/effective_v2max.config
+          ls -lh release_out
+
       - name: Xuat ban len GitHub Releases
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
@@ -218,18 +345,23 @@ jobs:
           body: |
             ### Ban phat hanh Kernel S20 Ultra (G988N / z3q)
             * Nen tang: GoRhanHee SM8250 Kernel + Toolchain LLVM 10.0 / GCC 4.9 + AIK_z3q.
-            * Dong goi chuan (Camera 1024 MiB): `boot_docker.tar` (`boot.img` + `dtbo.img`), `boot_only_docker.tar`, `dtbo_only_docker.tar` (cung dung de rollback DTBO).
-            * Dong goi Headless (+992 MiB RAM, `camera_mem_region=32 MiB`): `dtbo_only_docker_headless_32m.tar` va `boot_docker_headless_32m.tar` (chi dung cho may da thao/khong dung camera).
-            * Tich hop: Docker Native (Namespaces, Cgroups v1/v2, OverlayFS, Bridge NAT, USB-LAN RTL8152/AX88179).
+            * **Ban Safe (Mac dinh / Fallback)**: `cgroup_no_v1=memory`, giu `CONFIG_RT_GROUP_SCHED=y` -> `boot_docker.tar`, `boot_only_docker.tar`, `dtbo_only_docker.tar`, `boot_docker_headless_32m.tar`, `dtbo_only_docker_headless_32m.tar`.
+            * **Ban Max-out (`_v2max`)**: `cgroup_no_v1=memory,blkio,cpu`, tat `CONFIG_RT_GROUP_SCHED` -> `boot_docker_v2max.tar`, `boot_only_docker_v2max.tar`, `dtbo_only_docker_headless_32m_v2max.tar`, `boot_docker_headless_32m_v2max.tar`.
+            * Tich hop: Docker Native (Namespaces, Cgroups v1/v2, OverlayFS, Bridge NAT, USB-LAN RTL8152/AX88179, IP6 NAT Masquerade, blkcg I/O latency) + Kernel WireGuard (`wireguard-linux-compat` v1.0.20220627).
             * Quyen Root: KernelSU-Next (commit effdc4fc) + SuSFS.
           files: |
-            output/boot_docker.tar
-            output/boot_only_docker.tar
-            output/dtbo_only_docker.tar
-            output/boot_docker_headless_32m.tar
-            output/dtbo_only_docker_headless_32m.tar
-            output/Image-dtb
-            output/boot.img
-            output/dtbo.img
-            output/dtbo_headless_32m.img
-            output/effective.config
+            release_out/boot_docker.tar
+            release_out/boot_only_docker.tar
+            release_out/dtbo_only_docker.tar
+            release_out/boot_docker_headless_32m.tar
+            release_out/dtbo_only_docker_headless_32m.tar
+            release_out/boot_docker_v2max.tar
+            release_out/boot_only_docker_v2max.tar
+            release_out/boot_docker_headless_32m_v2max.tar
+            release_out/dtbo_only_docker_headless_32m_v2max.tar
+            release_out/Image-dtb
+            release_out/boot.img
+            release_out/dtbo.img
+            release_out/dtbo_headless_32m.img
+            release_out/effective.config
+            release_out/effective_v2max.config

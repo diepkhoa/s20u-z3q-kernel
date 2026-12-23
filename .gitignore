@@ -3,6 +3,7 @@ toolchain/
 src/
 output/
 tmp/
+wireguard-linux-compat/
 
 # 2. File tam sinh ra trong qua trinh bien dich
 *.o

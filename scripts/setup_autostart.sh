@@ -113,6 +113,27 @@ cat << 'BOOT_EOF' > "$BOOT_SCRIPT"
 #!/system/bin/sh
 exec > /data/adb/s20u_boot.log 2>&1
 
+delegate_cgroupv2_root() {
+    [ -f /sys/fs/cgroup/cgroup.controllers ] || return 0
+    local avail ctrl enabled="" failed=""
+    avail="$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null)"
+    for ctrl in $avail; do
+        case "$ctrl" in
+            memory|pids|io|cpu|cpuset)
+                if echo "+$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; then
+                    enabled="$enabled +$ctrl"
+                else
+                    failed="$failed +$ctrl"
+                fi
+                ;;
+        esac
+    done
+    [ -n "$enabled" ] && echo "  cgroup v2 root delegated:${enabled}"
+    [ -n "$failed" ] && echo "  WARN: failed to delegate cgroup v2 root:${failed}"
+    return 0
+}
+delegate_cgroupv2_root
+
 echo "=================================================="
 echo "=== [$(date)] S20 Ultra Server Boot Triggered ==="
 echo "=================================================="
@@ -201,6 +222,8 @@ fi
 
 # 5. Khoi dong container Droidspaces (neu da cai CLI)
 echo "[5/6] Kiem tra Droidspaces ($DROIDSPACES_CONTAINER)..."
+delegate_cgroupv2_root
+
 DS_BIN=""
 if command -v droidspaces >/dev/null 2>&1; then
     DS_BIN="$(command -v droidspaces)"
@@ -301,6 +324,26 @@ if [ -d /proc/sys/net/bridge ]; then
     echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || true
     echo 1 > /proc/sys/net/bridge/bridge-nf-call-ip6tables 2>/dev/null || true
 fi
+delegate_cgroupv2_root() {
+    [ -f /sys/fs/cgroup/cgroup.controllers ] || return 0
+    local avail ctrl enabled="" failed=""
+    avail="$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null)"
+    for ctrl in $avail; do
+        case "$ctrl" in
+            memory|pids|io|cpu|cpuset)
+                if echo "+$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; then
+                    enabled="$enabled +$ctrl"
+                else
+                    failed="$failed +$ctrl"
+                fi
+                ;;
+        esac
+    done
+    [ -n "$enabled" ] && echo "  cgroup v2 root delegated:${enabled}"
+    [ -n "$failed" ] && echo "  WARN: failed to delegate cgroup v2 root:${failed}"
+    return 0
+}
+delegate_cgroupv2_root
 
 if [ -n "${ADB_TCP_PORT:-}" ] && [ "$ADB_TCP_PORT" -gt 0 ] 2>/dev/null; then
     if [ "$(getprop service.adb.tcp.port)" != "$ADB_TCP_PORT" ]; then
