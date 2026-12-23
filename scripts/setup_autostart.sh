@@ -201,6 +201,27 @@ fi
 
 # 5. Khoi dong container Droidspaces (neu da cai CLI)
 echo "[5/6] Kiem tra Droidspaces ($DROIDSPACES_CONTAINER)..."
+delegate_cgroupv2_root() {
+    [ -f /sys/fs/cgroup/cgroup.controllers ] || return 0
+    local avail ctrl enabled="" failed=""
+    avail="$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null)"
+    for ctrl in $avail; do
+        case "$ctrl" in
+            memory|pids|io|cpu|cpuset)
+                if echo "+$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; then
+                    enabled="$enabled +$ctrl"
+                else
+                    failed="$failed +$ctrl"
+                fi
+                ;;
+        esac
+    done
+    [ -n "$enabled" ] && echo "  cgroup v2 root delegated:${enabled}"
+    [ -n "$failed" ] && echo "  WARN: failed to delegate cgroup v2 root:${failed}"
+    return 0
+}
+delegate_cgroupv2_root
+
 DS_BIN=""
 if command -v droidspaces >/dev/null 2>&1; then
     DS_BIN="$(command -v droidspaces)"
