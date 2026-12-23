@@ -110,8 +110,8 @@ jobs:
           sudo apt-get install -y \
             build-essential bc bison flex libssl-dev libelf-dev \
             git curl wget unzip python3 python-is-python3 libncurses5-dev \
-            cpio tar lz4 libncurses-dev dos2unix patch kmod rsync openssl \
-            libncurses5 libtinfo5 || true
+            cpio tar lz4 libncurses-dev dos2unix patch kmod rsync openssl
+          sudo apt-get install -y libncurses5 libtinfo5 || true
 
           sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5 2>/dev/null || true
           sudo ln -sf /lib/x86_64-linux-gnu/libncurses.so.6 /lib/x86_64-linux-gnu/libncurses.so.5 2>/dev/null || true
@@ -280,6 +280,10 @@ jobs:
           if mode == "docker":
               for tok in extra_cmdline.split():
                   assert tok in tokens, f"boot.img cmdline thieu token {tok!r}: {full_cmdline!r}"
+              expected_cgroup = [tok for tok in extra_cmdline.split() if tok.startswith("cgroup_no_v1=")]
+              if expected_cgroup:
+                  actual_cgroup = [t for t in tokens if t.startswith("cgroup_no_v1=")]
+                  assert actual_cgroup == expected_cgroup, f"boot.img cmdline co cgroup_no_v1 trung/sai: actual={actual_cgroup!r}, expected={expected_cgroup!r}"
           else:
               assert not any(t.startswith("cgroup_no_v1") for t in tokens), f"baseline boot.img khong duoc co cgroup_no_v1: {full_cmdline!r}"
           print(f"boot.img OK: size={len(boot)}, ksize={ksize}, rsize={rsize}, pagesize={pagesize}, hdrver={hdrver}")

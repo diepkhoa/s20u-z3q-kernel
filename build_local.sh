@@ -20,7 +20,7 @@ KSU_REPO="https://github.com/KernelSU-Next/KernelSU-Next.git"
 KSU_COMMIT="effdc4fc06820afde70dd1b5e94658304efdb2ab"
 TOOLCHAIN_REPO="https://github.com/GoRhanHee/aarch64-android-4.9_llvm-10.0.git"
 TOOLCHAIN_BRANCH="toolchain"
-WIREGUARD_COMPAT_REPO="https://git.zx2c4.com/wireguard-linux-compat"
+WIREGUARD_COMPAT_REPO="https://github.com/WireGuard/wireguard-linux-compat.git"
 WIREGUARD_COMPAT_TAG="v1.0.20220627"
 
 SRC_DIR="$ROOT_DIR/src"
@@ -84,12 +84,15 @@ restore_z3q_overlay_dts() {
 
 restore_patched_src() {
     if [ -f "$CMDLINE_BACKUP" ]; then
-        cp "$CMDLINE_BACKUP" "$CMDLINE_FILE"
+        if [ -d "$(dirname "$CMDLINE_FILE")" ]; then
+            cp "$CMDLINE_BACKUP" "$CMDLINE_FILE"
+        fi
         rm -f "$CMDLINE_BACKUP"
     fi
     if [ -d "$SRC_DIR/.git" ]; then
-        git -C "$SRC_DIR" checkout -- "${Z3Q_OVERLAY_DTS[@]}" fs/proc/meminfo.c net/Kconfig net/Makefile 2>/dev/null || true
+        git -C "$SRC_DIR" checkout -- "${Z3Q_OVERLAY_DTS[@]}" fs/proc/meminfo.c net/Kconfig net/Makefile AIK_z3q/split_img/boot.img-cmdline 2>/dev/null || true
         rm -rf "$SRC_DIR/net/wireguard"
+        rm -f "$SRC_DIR/net/Kconfig.orig" "$SRC_DIR/net/Kconfig.rej" "$SRC_DIR/net/Makefile.orig" "$SRC_DIR/net/Makefile.rej"
     fi
 }
 
@@ -116,6 +119,9 @@ if [ "$BUILD_MODE" = "docker" ]; then
     if [ ! -d "$WG_DIR/.git" ]; then
         rm -rf "$WG_DIR"
         git clone --depth 1 --branch "$WIREGUARD_COMPAT_TAG" "$WIREGUARD_COMPAT_REPO" "$WG_DIR"
+    else
+        git -C "$WG_DIR" fetch --depth 1 origin "refs/tags/$WIREGUARD_COMPAT_TAG:refs/tags/$WIREGUARD_COMPAT_TAG" 2>/dev/null || true
+        git -C "$WG_DIR" checkout --force "$WIREGUARD_COMPAT_TAG"
     fi
     if [ ! -d "$SRC_DIR/net/wireguard" ]; then
         "$WG_DIR/kernel-tree-scripts/create-patch.sh" | patch -d "$SRC_DIR" -p1 -N
