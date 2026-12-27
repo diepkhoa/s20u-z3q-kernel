@@ -42,6 +42,12 @@ HEADLESS_STOP_MEDIA=0
 AUTO_START_DROIDSPACES=1
 DROIDSPACES_CONTAINER="AI-local-node"
 
+# Bao ve RAM mem (cgroup v2 memory.low) cho container Droidspaces (bytes; 2147483648 = 2 GiB)
+LXC_MEMORY_LOW="2147483648"
+
+# Giu 4G/mobile data o trang thai warm standby khi boot (1 = bat, 0 = giu nguyen he thong)
+MOBILE_DATA_STANDBY=1
+
 # Tat Wi-Fi neu ban chi dung USB-LAN (0 = giu Wi-Fi, 1 = tat Wi-Fi)
 DISABLE_WIFI=0
 
@@ -53,6 +59,18 @@ CONTAINER_UDP_FORWARD=""
 
 # Giam swappiness (Samsung mac dinh 130) de uu tien giu model AI trong RAM vat ly truoc khi dung ZRAM
 VM_SWAPPINESS=10
+
+# Su dung Go daemon s20u-daemon thay cho s20u_net_watchdog.sh (1 = bat neu da cai s20u_daemon_ctl.sh, 0 = watchdog shell)
+USE_GO_DAEMON=0
+
+# Tuy chon: container edge thu 2 can ap memory.low & cach ly iptables (de trong neu chi chay 1 container)
+PROD_EDGE_NAME=""
+PROD_EDGE_IP=""
+PROD_EDGE_MEMORY_LOW="1073741824"
+# Danh sach cong TCP tren host can chan tu PROD_EDGE_IP (de trong = mac dinh chan ADB_TCP_PORT neu > 0)
+PROD_EDGE_DROP_PORTS=""
+# Tuy chon: danh sach IP container noi bo can chan ket noi NEW tu PROD_EDGE_IP
+PROD_EDGE_ISOLATE_DST=""
 CONF_EOF
 fi
 
@@ -150,6 +168,14 @@ DISABLE_WIFI=0
 ADB_TCP_PORT=5555
 CONTAINER_UDP_FORWARD=""
 VM_SWAPPINESS=10
+LXC_MEMORY_LOW="2147483648"
+MOBILE_DATA_STANDBY=1
+USE_GO_DAEMON=0
+PROD_EDGE_NAME=""
+PROD_EDGE_IP=""
+PROD_EDGE_MEMORY_LOW="1073741824"
+PROD_EDGE_DROP_PORTS=""
+PROD_EDGE_ISOLATE_DST=""
 [ -f "$CONF_FILE" ] && . "$CONF_FILE"
 
 # Doi he thong boot xong han (tranh ghi settings qua som)
@@ -174,12 +200,28 @@ else
     nohup /data/adb/bin/s20u_charge_limit.sh loop >/dev/null 2>&1 &
 fi
 
-# 2. Tat Doze Mode & giu CPU/Mang thuc khi cam nguon
+# 2. Tat Doze Mode, giu CPU/Mang thuc & tuy chon bat 4G warm standby
 echo "[2/6] Vo hieu hoa Doze Mode & giu WakeLock..."
 dumpsys deviceidle disable >/dev/null 2>&1 || true
 settings put global low_power 0 2>/dev/null || true
 settings put global low_power_trigger_level 0 2>/dev/null || true
-settings put global stay_on_while_plugged_in 7 2>/dev/null || true
+settings put global stay_on_while_plugged_in 0 2>/dev/null || true
+if [ "${MOBILE_DATA_STANDBY:-1}" = "1" ]; then
+    settings put global mobile_data_question 0 2>/dev/null || true
+    settings put global mobile_data_always_on 1 2>/dev/null || true
+    pw=0
+    while [ "$pw" -lt 15 ]; do
+        service check phone 2>/dev/null | grep -qi found && break
+        sleep 1
+        pw=$((pw + 1))
+    done
+    if service check phone 2>/dev/null | grep -qi found; then
+        svc data enable >/dev/null 2>&1 || true
+        echo "  phone ready after ${pw}s; svc data enable -> mobile_data=$(settings get global mobile_data 2>/dev/null)"
+    else
+        echo "  WARN: phone service not ready after ${pw}s; mobile_data=$(settings get global mobile_data 2>/dev/null)"
+    fi
+fi
 if [ -w /sys/power/wake_lock ]; then
     echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
 fi
@@ -187,14 +229,10 @@ if [ -n "${VM_SWAPPINESS:-}" ] && [ -w /proc/sys/vm/swappiness ]; then
     echo "$VM_SWAPPINESS" > /proc/sys/vm/swappiness 2>/dev/null || true
 fi
 
-# 3. Bat IP Forwarding, Bridge Netfilter & UDP Forward (cho NetBird P2P trong container NAT)
-echo "[3/6] Bat IP Forwarding & Bridge Netfilter..."
+# 3. Bat IP Forwarding & UDP Forward (cho NetBird P2P trong container NAT)
+echo "[3/6] Bat IP Forwarding & UDP Forward..."
 echo 1 > /proc/sys/net/ipv4/ip_forward
 echo 1 > /proc/sys/net/ipv4/conf/all/forwarding
-if [ -d /proc/sys/net/bridge ]; then
-    echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || true
-    echo 1 > /proc/sys/net/bridge/bridge-nf-call-ip6tables 2>/dev/null || true
-fi
 for fwd in ${CONTAINER_UDP_FORWARD:-}; do
     f_ip="${fwd%:*}"
     f_port="${fwd##*:}"
@@ -220,7 +258,7 @@ if [ -n "${ADB_TCP_PORT:-}" ] && [ "$ADB_TCP_PORT" -gt 0 ] 2>/dev/null; then
     fi
 fi
 
-# 5. Khoi dong container Droidspaces (neu da cai CLI)
+# 5. Khoi dong container Droidspaces & ap dung bridge-nf / cgroup / cach ly SAU KHI ds-br0 da san sang
 echo "[5/6] Kiem tra Droidspaces ($DROIDSPACES_CONTAINER)..."
 delegate_cgroupv2_root
 
@@ -233,8 +271,15 @@ fi
 
 if [ "$AUTO_START_DROIDSPACES" = "1" ] && [ -n "$DS_BIN" ]; then
     DS_CONF="/data/local/Droidspaces/Containers/$DROIDSPACES_CONTAINER/container.config"
-    # Cho toi da 10s phong truong hop droidspaces daemon dang tu khoi dong container (run_at_boot)
-    sleep 3
+    # Cho toi da 25s de droidspaces daemon tu khoi dong container va tao ds-br0
+    w=0
+    while [ "$w" -lt 25 ]; do
+        if ip link show ds-br0 >/dev/null 2>&1 && "$DS_BIN" show 2>/dev/null | grep -F "$DROIDSPACES_CONTAINER" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 2
+        w=$((w + 2))
+    done
     if ! "$DS_BIN" show 2>/dev/null | grep -F "$DROIDSPACES_CONTAINER" >/dev/null 2>&1; then
         if [ -f "$DS_CONF" ]; then
             "$DS_BIN" --config "$DS_CONF" start || echo "Droidspaces start failed"
@@ -244,8 +289,57 @@ if [ "$AUTO_START_DROIDSPACES" = "1" ] && [ -n "$DS_BIN" ]; then
     else
         echo "Container $DROIDSPACES_CONTAINER da dang chay."
     fi
+    if [ -n "${LXC_MEMORY_LOW:-}" ] && [ -f "/sys/fs/cgroup/droidspaces/$DROIDSPACES_CONTAINER/memory.low" ]; then
+        echo "$LXC_MEMORY_LOW" > "/sys/fs/cgroup/droidspaces/$DROIDSPACES_CONTAINER/memory.low" 2>/dev/null || true
+        echo "  cgroup v2 memory.low=$LXC_MEMORY_LOW applied to $DROIDSPACES_CONTAINER"
+    fi
 else
     echo "Bo qua Droidspaces (chua cai CLI hoac da tat trong conf)"
+fi
+
+# Cho them toi da 10s de /proc/sys/net/bridge va container edge (neu cau hinh) san sang
+if [ "$AUTO_START_DROIDSPACES" = "1" ] || [ -n "${PROD_EDGE_NAME:-}" ] || [ -n "${PROD_EDGE_IP:-}" ]; then
+    w=0
+    while [ "$w" -lt 10 ]; do
+        bridge_ok=0
+        edge_ok=1
+        [ -d /proc/sys/net/bridge ] && bridge_ok=1
+        if [ -n "${PROD_EDGE_NAME:-}" ] && [ ! -f "/sys/fs/cgroup/droidspaces/$PROD_EDGE_NAME/memory.low" ]; then
+            edge_ok=0
+        fi
+        [ "$bridge_ok" = "1" ] && [ "$edge_ok" = "1" ] && break
+        sleep 2
+        w=$((w + 2))
+    done
+fi
+if [ -n "${PROD_EDGE_NAME:-}" ] && [ -n "${PROD_EDGE_MEMORY_LOW:-}" ] && [ -f "/sys/fs/cgroup/droidspaces/$PROD_EDGE_NAME/memory.low" ]; then
+    echo "$PROD_EDGE_MEMORY_LOW" > "/sys/fs/cgroup/droidspaces/$PROD_EDGE_NAME/memory.low" 2>/dev/null || true
+    echo "  cgroup v2 memory.low=$PROD_EDGE_MEMORY_LOW applied to $PROD_EDGE_NAME"
+fi
+if [ -d /proc/sys/net/bridge ]; then
+    echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || true
+    echo 1 > /proc/sys/net/bridge/bridge-nf-call-ip6tables 2>/dev/null || true
+    echo "  bridge-nf-call-iptables=1 applied after ds-br0 init."
+fi
+if [ -n "${PROD_EDGE_IP:-}" ]; then
+    drop_ports="${PROD_EDGE_DROP_PORTS:-}"
+    if [ -z "$drop_ports" ] && [ -n "${ADB_TCP_PORT:-}" ] && [ "$ADB_TCP_PORT" -gt 0 ] 2>/dev/null; then
+        drop_ports="$ADB_TCP_PORT"
+    fi
+    for dport in $drop_ports; do
+        case "$dport" in
+            *[!0-9]*|"") continue ;;
+        esac
+        while iptables -t filter -D INPUT -i ds-br0 -s "$PROD_EDGE_IP" -p tcp --dport "$dport" -j DROP 2>/dev/null; do :; done
+        iptables -t filter -I INPUT 1 -i ds-br0 -s "$PROD_EDGE_IP" -p tcp --dport "$dport" -j DROP 2>/dev/null || true
+    done
+    if [ -n "${PROD_EDGE_ISOLATE_DST:-}" ]; then
+        for dst_ip in $PROD_EDGE_ISOLATE_DST; do
+            while iptables -t filter -D FORWARD -s "$PROD_EDGE_IP" -d "$dst_ip" -m conntrack --ctstate NEW -j DROP 2>/dev/null; do :; done
+            iptables -t filter -I FORWARD 1 -s "$PROD_EDGE_IP" -d "$dst_ip" -m conntrack --ctstate NEW -j DROP 2>/dev/null || true
+        done
+    fi
+    echo "  edge ($PROD_EDGE_IP) iptables isolation pinned at rule #1."
 fi
 
 # 6. Tuy chon tat Android UI an toan (chi dung zygote/surfaceflinger, GIU NGUYEN netd/adbd)
@@ -289,16 +383,27 @@ if [ "$HEADLESS_STOP" = "1" ]; then
     sleep 3
     stop_android_ui_safe
     echo "Da tat Android UI (zygote/surfaceflinger), giu nguyen netd & adbd."
+else
+    echo "[6/6] HEADLESS_STOP=0 -> Giu Android UI hoat dong va tat man hinh."
+    settings put global stay_on_while_plugged_in 0 2>/dev/null || true
+    input keyevent 223 >/dev/null 2>&1 || true
+fi
 
-    # Khoi dong watchdog mang + tu gia han DHCP + giu DNAT NetBird (ho tro Wi-Fi & USB-to-LAN)
+# Khoi dong s20u-daemon (neu bat va da cai) hoac fallback s20u_net_watchdog.sh
+if [ "${USE_GO_DAEMON:-0}" = "1" ] && [ -x /data/adb/bin/s20u_daemon_ctl.sh ]; then
+    if [ -r /dev/.s20u_watchdog.pid ]; then
+        kill "$(cat /dev/.s20u_watchdog.pid)" 2>/dev/null || true
+    fi
+    pkill -f "s20u_net_watchdog.sh" >/dev/null 2>&1 || true
+    /data/adb/bin/s20u_daemon_ctl.sh start || echo "WARN: s20u_daemon_ctl.sh start failed"
+    echo "Da khoi dong s20u-daemon (USE_GO_DAEMON=1)."
+else
     if [ -r /dev/.s20u_watchdog.pid ]; then
         kill "$(cat /dev/.s20u_watchdog.pid)" 2>/dev/null || true
     fi
     pkill -f "s20u_net_watchdog.sh" >/dev/null 2>&1 || true
     nohup /data/adb/bin/s20u_net_watchdog.sh </dev/null >/dev/null 2>&1 &
     echo "Da khoi dong s20u_net_watchdog.sh."
-else
-    echo "[6/6] HEADLESS_STOP=0 -> Giu Android UI hoat dong."
 fi
 
 echo "=== [$(date)] S20 Ultra Server Boot Setup Hoan Tat ==="
@@ -315,7 +420,7 @@ fi
 dumpsys deviceidle disable >/dev/null 2>&1 || true
 settings put global low_power 0 2>/dev/null || true
 settings put global low_power_trigger_level 0 2>/dev/null || true
-settings put global stay_on_while_plugged_in 7 2>/dev/null || true
+settings put global stay_on_while_plugged_in 0 2>/dev/null || true
 [ -w /sys/power/wake_lock ] && echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
 [ -n "${VM_SWAPPINESS:-10}" ] && [ -w /proc/sys/vm/swappiness ] && echo "${VM_SWAPPINESS:-10}" > /proc/sys/vm/swappiness 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv4/ip_forward
