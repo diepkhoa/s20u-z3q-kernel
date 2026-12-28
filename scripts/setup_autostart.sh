@@ -342,6 +342,9 @@ if [ -n "${PROD_EDGE_IP:-}" ]; then
     echo "  edge ($PROD_EDGE_IP) iptables isolation pinned at rule #1."
 fi
 
+# Re-pin kernel.pid_max=32768 after systemd containers finish sysctl (Android 32-bit Bionic crashes if PID > 65535)
+echo 32768 > /proc/sys/kernel/pid_max 2>/dev/null || true
+
 # 6. Tuy chon tat Android UI an toan (chi dung zygote/surfaceflinger, GIU NGUYEN netd/adbd)
 stop_android_ui_safe() {
     # Chuyen USB gadget ve adb thuan de tranh dwc3 bao loi -19 moi giay khi MtpService tat
