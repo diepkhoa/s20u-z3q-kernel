@@ -143,7 +143,10 @@ Workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) mặc đ�
 | [`config/docker.config`](config/docker.config) | Fragment Kconfig Docker/LXC/WireGuard + `CONFIG_LOCALVERSION="-diepkhoa"` |
 | [`.github/workflows/build.yml`](.github/workflows/build.yml) | CI dual-profile (`docker-safe` + `docker-v2max`), kiểm chứng nhị phân & xuất Release |
 | [`scripts/setup_autostart.sh`](scripts/setup_autostart.sh) | Cài `/data/adb/service.d/`, `/data/adb/bin/`, `delegate_cgroupv2_root` & cấu hình |
-| [`scripts/s20u_charge_limit.sh`](scripts/s20u_charge_limit.sh) | Giới hạn sạc pin hysteresis `50–60%` & kiểm tra trạng thái pin |
+| [`scripts/install_daemon.sh`](scripts/install_daemon.sh) | Cài đặt 1 dòng **`s20u-daemon`** (Go `arm64` binary từ Release + kiểm tra SHA-256 + tự tắt loop shell cũ) |
+| [`scripts/s20u_daemon_ctl.sh`](scripts/s20u_daemon_ctl.sh) | Script điều khiển `s20u-daemon` (`start/stop/restart/status`, `oom_score_adj=-900`, khóa chống chạy trùng) |
+| [`scripts/s20u-daemon.example.yaml`](scripts/s20u-daemon.example.yaml) | Cấu hình mẫu `s20u-daemon` (Tri-WAN failover, `MAX77705` True OCV voltage guard, hostguard NAT/RPS/USB) |
+| [`scripts/s20u_charge_limit.sh`](scripts/s20u_charge_limit.sh) | Giới hạn sạc Buck-Only pass-through (`batt_full_capacity`, `batt_slate_mode=0`) & True OCV guard |
 | [`scripts/s20u_net_watchdog.sh`](scripts/s20u_net_watchdog.sh) | Watchdog mạng headless, gia hạn DHCP 4h, sửa `ip rule` & giữ DNAT UDP NetBird |
 | [`scripts/s20u_udhcpc_noop.sh`](scripts/s20u_udhcpc_noop.sh) | Hook no-op cho `busybox udhcpc` để giữ nguyên policy routing của `netd` |
 | [`scripts/s20u_cpu_cap.sh`](scripts/s20u_cpu_cap.sh) | Quản lý trần xung CPU (`1.8`..`max`) trên Android host |
@@ -164,7 +167,12 @@ Workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) mặc đ�
    ```sh
    su -c "curl -fsSL https://raw.githubusercontent.com/diepkhoa/s20u-z3q-kernel/main/scripts/setup_autostart.sh | sh"
    ```
-4. **Thiết lập Debian 13 LXC & Headless 24/7:**
+4. **(Khuyến nghị) Cài `s20u-daemon` (Go) bằng 1 dòng lệnh** *(thay thế `s20u_net_watchdog.sh` + `s20u_charge_limit.sh loop` — tự quản lý Tri-WAN USB-LAN/Wi-Fi/4G failover, `MAX77705` True OCV `batt_inbat_voltage_ocv` voltage guard, giữ `batt_slate_mode=0`, NAT UDP P2P, Doze, RPS/IRQ big-core và USB-C Hub recovery)*:
+   ```sh
+   su -c "curl -fsSL https://raw.githubusercontent.com/diepkhoa/s20u-z3q-kernel/main/scripts/install_daemon.sh | sh"
+   ```
+   > **Mẹo phần cứng 24/7 với USB-C Hub Gigabit (`VL815` + `RTL8153`):** Nên cấp nguồn qua củ sạc **5V non-PD (5W–10W)** + dây ngắn lõi tốt thay vì củ PD nhanh để tránh lỗi PD `DR_Swap` làm Hub rớt từ `5000M` (USB 3.0) về `480M` sau khi warm-reboot.
+5. **Thiết lập Debian 13 LXC & Headless 24/7:**
    - Khởi động container trên Droidspaces `v7.6.0`, cài Docker (`systemd` driver), NetBird (tự nhận `Kernel` / `wt0`), bật `unattended-upgrades` và đặt `Storage=volatile` trong `journald.conf`.
    - Tùy chọn AI/tiện ích: chép [`scripts/lxc/ollama-override.conf`](scripts/lxc/ollama-override.conf) vào `/etc/systemd/system/ollama.service.d/override.conf`, chép [`scripts/lxc/android-sh`](scripts/lxc/android-sh) và [`scripts/lxc/s20u-cpu-cap`](scripts/lxc/s20u-cpu-cap) vào `/usr/local/bin/`.
    - Chỉnh `/data/adb/s20u_server.conf`: đặt `HEADLESS_STOP=1`, `HEADLESS_STOP_MEDIA=1`, `CONTAINER_UDP_FORWARD` (nếu forward UDP NetBird vào NAT), và `DROIDSPACES_CONTAINER`.

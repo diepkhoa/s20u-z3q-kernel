@@ -1,0 +1,125 @@
+# s20u-daemon example configuration for Samsung Galaxy S20 Ultra 5G (SM-G988N / z3q)
+# Copy to /data/adb/s20u-daemon.yaml on the Android host and adjust as needed.
+# Validate before starting:
+#   /data/adb/bin/s20u-daemon --validate-config --config /data/adb/s20u-daemon.yaml
+
+log:
+  # Keep bounded rotating log in RAM (/dev) to protect flash storage.
+  file: "/dev/s20u-daemon.log"
+  max_size_bytes: 2097152 # 2 MiB
+  level: "info"
+
+api:
+  # Bind to the Droidspaces LXC bridge gateway (uses IP_FREEBIND on Linux).
+  listen_addr: "172.28.0.1:18441"
+  # Peer IP allowlist for Prometheus /metrics & status API (add your LXC IP, e.g. "172.28.0.2").
+  allowed_lxc_ips: []
+  # Write endpoints (e.g. POST /api/v1/wan/override) stay fail-closed when empty
+  # or shorter than 32 characters. Generate a random secret on the device if needed.
+  hmac_secret: ""
+  nonce_ttl_sec: 120
+  timestamp_skew_sec: 60
+
+wan:
+  enabled: true
+  lxc_cidr: "172.28.0.0/16"
+  # Must be in 1..6099 and must not be 6090 or 6095.
+  rule_priority: 6098
+  flush_conntrack: true
+  probe_targets:
+    - "1.1.1.1"
+    - "8.8.8.8"
+  tcp_fallback_port: 443
+  # Hard probe budget invariant: icmp_timeout_ms + tcp_fallback_timeout_ms < active_probe_interval_ms
+  active_probe_interval_ms: 600
+  icmp_timeout_ms: 250
+  tcp_fallback_timeout_ms: 200
+  fail_threshold: 2
+  recover_probe_interval_sec: 5
+  cellular_keepalive_sec: 35
+  reconcile_interval_sec: 30
+  override_default_ttl_sec: 600
+  interfaces:
+    - name: "usblan"
+      match: ["eth*", "enx*", "usb*"]
+      exclude: ["ds-*"]
+      priority: 100
+      recover_threshold: 5
+      disable_usb_autosuspend: true
+    - name: "wifi"
+      match: ["wlan0"]
+      priority: 200
+      recover_threshold: 4
+    - name: "cellular"
+      match: ["rmnet_data*"]
+      priority: 300
+      recover_threshold: 1
+      # Excludes non-internet PDNs (e.g. VoLTE IMS) from egress selection.
+      require_internet_probe: true
+      active_probe_interval_ms: 2000
+      icmp_timeout_ms: 600
+      tcp_fallback_timeout_ms: 500
+
+power:
+  enabled: true
+  sysfs_root: "/sys"
+  poll_interval_sec: 5
+  battery_low_percent: 25
+  voltage_guard:
+    # True cell OCV guard (MAX77705 batt_inbat_voltage_ocv) + Buck-Only pass-through (batt_full_capacity=60)
+    enabled: true
+    ocv_source: "inbat_ocv"
+    inbat_ocv_interval_sec: 60
+    inbat_ocv_max_stale_sec: 180
+    # Keep batt_slate_mode=0 for 24/7 USB-C Hub stability
+    keep_slate_mode_zero: true
+    high_mv: 4100
+    low_mv: 3980
+    charge_limit_percent: 60
+    min_capacity_percent: 42
+    clamp_delta_percent: 2
+
+hostguard:
+  enabled: true
+  reconcile_interval_sec: 30
+  command_timeout_ms: 3000
+  bridge_iface: "ds-br0"
+  lxc_cidr: "172.28.0.0/16"
+  # Optional pinned UDP DNAT + MASQUERADE --to-ports rules (e.g. NetBird/WireGuard P2P in LXC):
+  # udp_forwards:
+  #   - name: "netbird"
+  #     port: 51820
+  #     target_ip: "172.28.0.2"
+  udp_forwards: []
+  disable_doze: true
+  net_tuning:
+    enabled: true
+    tcp_congestion_control: "cubic"
+    rps_sock_flow_entries: 32768
+    rps_cpus: "f0"
+    rps_flow_cnt: 4096
+    xps_cpus: ""
+    interfaces:
+      - "eth*"
+      - "enx*"
+      - "usb*"
+      - "ds-br0"
+      - "ds-v*"
+    irq_match: "xhci-hcd:usb1"
+    irq_affinity: "f0"
+  usb_recovery:
+    enabled: true
+    expected_iface_globs: ["eth*", "enx*", "usb*"]
+    exclude_iface_globs: ["ds-*"]
+    disable_hub_autosuspend: true
+    typec_port: "port0"
+    enable_dr_swap: true
+    enable_hub_reauthorize: true
+    reauthorize_hold_ms: 1000
+    missing_grace_sec: 20
+    cooldown_sec: 60
+    max_consecutive_attempts: 3
+
+callverify:
+  enabled: false
+  package_name: "com.example.callguard"

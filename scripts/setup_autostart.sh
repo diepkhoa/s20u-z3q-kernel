@@ -48,6 +48,9 @@ LXC_MEMORY_LOW="2147483648"
 # Giu 4G/mobile data o trang thai warm standby khi boot (1 = bat, 0 = giu nguyen he thong)
 MOBILE_DATA_STANDBY=1
 
+# Tat auto_time (NITZ) neu ban dong bo gio bang chrony/NTP trong LXC (0 = giu mac dinh Android, 1 = tat)
+DISABLE_AUTO_TIME=0
+
 # Tat Wi-Fi neu ban chi dung USB-LAN (0 = giu Wi-Fi, 1 = tat Wi-Fi)
 DISABLE_WIFI=0
 
@@ -170,6 +173,7 @@ CONTAINER_UDP_FORWARD=""
 VM_SWAPPINESS=10
 LXC_MEMORY_LOW="2147483648"
 MOBILE_DATA_STANDBY=1
+DISABLE_AUTO_TIME=0
 USE_GO_DAEMON=0
 PROD_EDGE_NAME=""
 PROD_EDGE_IP=""
@@ -195,9 +199,11 @@ if [ "$POWER_MODE" = "psu_bypass" ]; then
 else
     dumpsys battery reset >/dev/null 2>&1 || true
     /data/adb/bin/s20u_charge_limit.sh "$CHARGE_LIMIT" "$CHARGE_MIN" || true
-    # Chay nen kiem tra moi 60s de giu hysteresis 50-60% va nha batt_slate_mode khi ha ve nguong
     pkill -f "s20u_charge_limit.sh loop" >/dev/null 2>&1 || true
-    nohup /data/adb/bin/s20u_charge_limit.sh loop >/dev/null 2>&1 &
+    # Chi chay vong lap shell khi KHONG dung s20u-daemon (tranh ghi de trung batt_full_capacity/batt_slate_mode)
+    if [ "${USE_GO_DAEMON:-0}" != "1" ] || [ ! -x /data/adb/bin/s20u_daemon_ctl.sh ]; then
+        nohup /data/adb/bin/s20u_charge_limit.sh loop >/dev/null 2>&1 &
+    fi
 fi
 
 # 2. Tat Doze Mode, giu CPU/Mang thuc & tuy chon bat 4G warm standby
@@ -206,6 +212,9 @@ dumpsys deviceidle disable >/dev/null 2>&1 || true
 settings put global low_power 0 2>/dev/null || true
 settings put global low_power_trigger_level 0 2>/dev/null || true
 settings put global stay_on_while_plugged_in 0 2>/dev/null || true
+if [ "${DISABLE_AUTO_TIME:-0}" = "1" ]; then
+    settings put global auto_time 0 2>/dev/null || true
+fi
 if [ "${MOBILE_DATA_STANDBY:-1}" = "1" ]; then
     settings put global mobile_data_question 0 2>/dev/null || true
     settings put global mobile_data_always_on 1 2>/dev/null || true
@@ -239,7 +248,9 @@ for fwd in ${CONTAINER_UDP_FORWARD:-}; do
     if [ -n "$f_ip" ] && [ -n "$f_port" ] && [ "$f_ip" != "$f_port" ]; then
         iptables -t nat -C PREROUTING ! -i ds-br0 -p udp --dport "$f_port" -j DNAT --to-destination "${f_ip}:${f_port}" 2>/dev/null || \
         iptables -t nat -I PREROUTING 1 ! -i ds-br0 -p udp --dport "$f_port" -j DNAT --to-destination "${f_ip}:${f_port}" 2>/dev/null || true
-        echo "  DNAT UDP :$f_port -> ${f_ip}:${f_port}"
+        iptables -t nat -C POSTROUTING -s "$f_ip" ! -d 172.28.0.0/16 -p udp --sport "$f_port" -j MASQUERADE --to-ports "$f_port" 2>/dev/null || \
+        iptables -t nat -I POSTROUTING 1 -s "$f_ip" ! -d 172.28.0.0/16 -p udp --sport "$f_port" -j MASQUERADE --to-ports "$f_port" 2>/dev/null || true
+        echo "  DNAT+MASQ UDP :$f_port <-> ${f_ip}:${f_port}"
     fi
 done
 
@@ -389,6 +400,9 @@ if [ "$HEADLESS_STOP" = "1" ]; then
 else
     echo "[6/6] HEADLESS_STOP=0 -> Giu Android UI hoat dong va tat man hinh."
     settings put global stay_on_while_plugged_in 0 2>/dev/null || true
+if [ "${DISABLE_AUTO_TIME:-0}" = "1" ]; then
+    settings put global auto_time 0 2>/dev/null || true
+fi
     input keyevent 223 >/dev/null 2>&1 || true
 fi
 
@@ -424,6 +438,9 @@ dumpsys deviceidle disable >/dev/null 2>&1 || true
 settings put global low_power 0 2>/dev/null || true
 settings put global low_power_trigger_level 0 2>/dev/null || true
 settings put global stay_on_while_plugged_in 0 2>/dev/null || true
+if [ "${DISABLE_AUTO_TIME:-0}" = "1" ]; then
+    settings put global auto_time 0 2>/dev/null || true
+fi
 [ -w /sys/power/wake_lock ] && echo "s20u_server" > /sys/power/wake_lock 2>/dev/null || true
 [ -n "${VM_SWAPPINESS:-10}" ] && [ -w /proc/sys/vm/swappiness ] && echo "${VM_SWAPPINESS:-10}" > /proc/sys/vm/swappiness 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv4/ip_forward
