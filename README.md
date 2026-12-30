@@ -43,7 +43,9 @@ Trước khi unlock bootloader và flash máy, hãy cân nhắc thẳng thắn c
 ---
 
 <p align="center">
-  <img src="assets/s20u-kernel-info.jpg" width="320" alt="Samsung Galaxy S20 Ultra SM-G988N Kernel 4.19.113-diepkhoa" />
+  <img src="assets/s20u-kernel-info.jpg" width="260" alt="Samsung Galaxy S20 Ultra SM-G988N Kernel 4.19.113-diepkhoa" />
+  <img src="assets/s20u-kernelsu-next.jpg" width="260" alt="KernelSU Next + SuSFS on S20 Ultra (4.19.113-diepkhoa)" />
+  <img src="assets/s20u-droidspaces.jpg" width="260" alt="Droidspaces v7.6.0 running 2 containers on S20 Ultra" />
 </p>
 
 ---
